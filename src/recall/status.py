@@ -248,16 +248,12 @@ def _transcripts() -> dict[str, str]:
     from .chats.sources import claude, codex, cursor
 
     patterns = {
-        "claude": [os.path.join(claude.ROOT, "*", "*.jsonl")],
-        "codex": [os.path.join(codex.ROOT, "sessions", "**", "*.jsonl")],
-        "cursor": cursor.transcript_globs(),
+        "claude": os.path.join(claude.ROOT, "*", "*.jsonl"),
+        "codex": os.path.join(codex.ROOT, "sessions", "**", "*.jsonl"),
     }
-    return {
-        path: agent
-        for agent, globs in patterns.items()
-        for pattern in globs
-        for path in glob.glob(pattern, recursive=True)
-    }
+    found = {path: agent for agent, pattern in patterns.items() for path in glob.glob(pattern, recursive=True)}
+    # Cursor's two trees hold many chats twice: the paths the index reads, each chat's copy once
+    return found | dict.fromkeys(cursor._transcript_paths(), "cursor")
 
 
 def _transcript_agent(path: str, roots: dict[str, str] | None = None) -> str | None:
