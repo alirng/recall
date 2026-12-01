@@ -42,6 +42,7 @@ from . import config, paths
 from .chats.projects import resolve
 from .chats.sources import compressed
 from .chats.work import READERS, Work
+from .roots import LABELS
 
 KEPT = ("link_chats", "link_edits", "link_events", "link_checkouts")
 KEPT_VERSION = 1  # a change to a KEPT table migrates it in _migrate; never drop one
@@ -968,7 +969,7 @@ def why_rows(con, file: str | None, commit: str | None, refresh: bool = True) ->
     return rows
 
 
-AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}
+AGENT_NAMES = LABELS
 
 
 def render(result: dict) -> str:

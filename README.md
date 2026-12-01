@@ -94,7 +94,7 @@ session that answers the question in its top five 98.7% of the time (470 questio
 
 ## How agents use it
 
-| | Claude Code | Codex | Cursor |
+| | Claude Code | Codex | Cursor (Grok Build) |
 | --- | --- | --- | --- |
 | Its chat history is searchable | yes | yes | yes, and older chats on macOS |
 | MCP tools and the `/recall` skill | yes | yes | yes |
@@ -203,6 +203,8 @@ written to the repo. More in [docs/commit-links.md](docs/commit-links.md).
 ## Several accounts and installs
 
 A personal and a work account, or Cursor next to Cursor Nightly, means several agent folders.
+Cursor is now called Grok Build and newer versions keep chats in `~/.grok`: recall reads both
+layouts as one agent, each chat once ([docs/accounts.md](docs/accounts.md#cursor-and-grok-build)).
 recall finds each one, indexes it, and connects it; `recall doctor` lists them:
 
 ```text

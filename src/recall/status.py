@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from . import paths
+from .roots import LABELS
 
 LIVE_SECONDS = 15 * 60  # a session touched this recently counts as live
 # What makes another chat's open changes worth raising at an edit (situation_for): it is working now,
@@ -55,9 +56,7 @@ EDIT_INDEX_VERSION = 2  # 2: files placed as _resolve places them, with the fold
 RELIST_SECONDS = 300
 LIST_HORIZON = 86400  # a relist keeps transcripts changed this recently, or within the hook's window
 AGENTS = {
-    "claude": "Claude Code",
-    "codex": "Codex",
-    "cursor": "Cursor",
+    **LABELS,
     "gemini": "Gemini CLI",
     "opencode": "OpenCode",
 }
@@ -250,9 +249,10 @@ def _transcripts() -> dict[str, str]:
     patterns = {
         "claude": os.path.join(claude.ROOT, "*", "*.jsonl"),
         "codex": os.path.join(codex.ROOT, "sessions", "**", "*.jsonl"),
-        "cursor": os.path.join(cursor.PROJECTS, "*", "agent-transcripts", "*", "*.jsonl"),
     }
-    return {path: agent for agent, pattern in patterns.items() for path in glob.glob(pattern, recursive=True)}
+    found = {path: agent for agent, pattern in patterns.items() for path in glob.glob(pattern, recursive=True)}
+    # Cursor's two trees hold many chats twice: the paths the index reads, each chat's copy once
+    return found | dict.fromkeys(cursor._transcript_paths(), "cursor")
 
 
 def _transcript_agent(path: str, roots: dict[str, str] | None = None) -> str | None:
@@ -268,7 +268,8 @@ def _transcript_agent(path: str, roots: dict[str, str] | None = None) -> str | N
         return "claude"
     if path.startswith(roots["codex"] + os.sep):
         return "codex"
-    if up[4] == roots["cursor"] and os.path.basename(up[2]) == "agent-transcripts":
+    # "cursor-host": the agent host daemon's transcripts; a copy of the roots made before it was known has none
+    if up[4] in (roots["cursor"], roots.get("cursor-host")) and os.path.basename(up[2]) == "agent-transcripts":
         return "cursor"
     return None
 
@@ -489,6 +490,7 @@ def _edit_index(since: float) -> tuple[dict[str, dict], dict[str, str]]:
     listed_at, horizon = stored.get("listed_at"), stored.get("horizon")
     if (
         roots is None
+        or "cursor-host" not in roots  # a copy kept by a release that did not watch the daemon's transcripts
         or not isinstance(listed_at, (int, float))
         or not isinstance(horizon, (int, float))
         or now - listed_at > RELIST_SECONDS
@@ -555,7 +557,12 @@ def _roots() -> dict[str, str]:
     """The folders _transcripts() globs, as the edit index stores them, so a look needs no parser."""
     from .chats.sources import claude, codex, cursor
 
-    return {"claude": claude.ROOT, "codex": os.path.join(codex.ROOT, "sessions"), "cursor": cursor.PROJECTS}
+    return {
+        "claude": claude.ROOT,
+        "codex": os.path.join(codex.ROOT, "sessions"),
+        "cursor": cursor.PROJECTS,
+        "cursor-host": cursor.HOST_PROJECTS,
+    }
 
 
 def _watch(roots: dict[str, str], folders: dict[str, int], scan: bool) -> tuple[dict[str, str], bool]:
@@ -569,9 +576,10 @@ def _watch(roots: dict[str, str], folders: dict[str, int], scan: bool) -> tuple[
         for e in os.scandir(roots["claude"]):
             if e.is_dir():
                 seen[e.path] = ("claude", "files")
-    with contextlib.suppress(OSError):
-        for e in os.scandir(roots["cursor"]):
-            seen[os.path.join(e.path, "agent-transcripts")] = ("cursor", "chats")
+    for projects in (roots["cursor"], roots.get("cursor-host")):
+        with contextlib.suppress(OSError):
+            for e in os.scandir(projects) if projects else ():
+                seen[os.path.join(e.path, "agent-transcripts")] = ("cursor", "chats")
     for day in (time.time(), time.time() - 86400):
         seen[os.path.join(roots["codex"], time.strftime("%Y/%m/%d", time.localtime(day)))] = ("codex", "files")
     found, moved = {}, False
@@ -1262,7 +1270,7 @@ _SCRIPT = re.compile(r"/bin/recall\s+serve(?:\s|$)")
 _MODULE = re.compile(r"(.*?)/bin/python[\d.]*\s+-m\s+recall\s+serve(?:\s|$)")
 _HOSTS = (
     ("cursor-agent", "cursor-agent"),
-    ("cursor", "Cursor"),
+    ("cursor", LABELS["cursor"]),
     ("codex", "Codex"),
     ("claude", "Claude Code"),
     ("gemini", "Gemini CLI"),

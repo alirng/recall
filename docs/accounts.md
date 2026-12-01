@@ -60,3 +60,29 @@ once per project (`cursor-agent mcp enable recall`, or the prompt in the app), a
 the entry changes; `recall doctor` reads the approval files and says "approval pending" until one
 exists. Cursor's builds share `~/.cursor` for MCP, hooks, skills and transcripts, so a second build
 needs no new files.
+
+## Cursor and Grok Build
+
+Cursor's vendor now calls the app Grok Build. From Cursor 3.32 a background process, the agent host
+daemon, keeps every chat in `~/.grok/agent-host-daemon` (`GROK_HOME` moves it): one folder per
+session with its own SQLite file, and a second tree of transcripts. When it first runs it copies the
+chats you already had into that store. Older installs keep chats where they always were, under
+`~/.cursor/projects` and in `state.vscdb`.
+
+recall reads both layouts, and they are one agent, shown as "Cursor (Grok Build)": chats stay
+`cursor`, with the ids they had, so
+`agent="cursor"` filters, notes and commit links carry on. A chat that is in both places is indexed
+once. recall reads the old copy while it is as new as the daemon's, and the daemon's copy once the
+chat goes on there or exists only there; a chat made after the move is indexed from the daemon's
+store. A session one chat started for another is marked a subagent of it.
+
+Nothing changes in what `recall install` writes: the app still reads `~/.cursor/mcp.json`,
+`~/.cursor/hooks.json` and `~/.cursor/skills`. The daemon's folder is the app's own state and recall
+never writes there. The daemon keeps one more list of approved MCP servers, for every project, and
+`recall doctor` counts an approval there as well as the ones per project; it also shows the
+daemon's folder on Cursor's line. `recall index --source cursor-host` reads only the daemon's
+sessions.
+
+The `grok` command-line agent is a different tool that shares `~/.grok` (its chats are in
+`~/.grok/sessions`, its servers in `~/.grok/config.toml`; see [agents.md](agents.md)). recall adds
+its server to that file only once the CLI itself has used the folder.

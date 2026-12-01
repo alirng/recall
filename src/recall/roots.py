@@ -19,7 +19,10 @@ What each agent does with its root (live-checked in October 2026 unless marked):
           are one set for every Cursor build: the app hard-codes ".cursor" (read in the stable
           app; a variant such as Nightly is assumed to do the same). A variant has its own
           Application Support/<Name>/User folder with its own state.vscdb, so its chats are
-          the only thing that differs.
+          the only thing that differs. From Cursor 3.32 (the vendor now calls the app Grok Build;
+          the bundle is still Cursor) an agent host daemon also keeps every build's chats in
+          ~/.grok/agent-host-daemon (cursor_host_dir; live-checked December 2026). Settings did
+          not move: the app still reads ~/.cursor/mcp.json, hooks.json and skills.
 """
 
 import contextlib
@@ -35,6 +38,9 @@ from dataclasses import dataclass
 from . import paths
 
 AGENTS = ("claude", "codex", "cursor")
+# What each is called to a person. The key stays `cursor` everywhere it is stored or filtered on;
+# its vendor now calls the app Grok Build.
+LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor (Grok Build)"}
 ENV_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 _VAR_AGENT = {v: k for k, v in ENV_VARS.items()}
 # What the agent itself writes once it has run in a folder. A bare projects/ or sessions/ folder is not
@@ -81,9 +87,7 @@ class Root:
 
     @property
     def label(self) -> str:
-        return {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}[self.agent] + (
-            "" if self.default else f" ({self.name})"
-        )
+        return LABELS[self.agent] + ("" if self.default else f" ({self.name})")
 
 
 def home() -> str:
@@ -92,6 +96,12 @@ def home() -> str:
 
 def default_dir(agent: str) -> str:
     return os.path.join(home(), {"claude": ".claude", "codex": ".codex", "cursor": ".cursor"}[agent])
+
+
+def cursor_host_dir() -> str:
+    """The agent host daemon's folder (Cursor 3.32 and later), read by chats/sources/cursor.py. It is the
+    app's own state, so recall never writes there. GROK_HOME moves it, as it does for the app."""
+    return os.path.join(os.environ.get("GROK_HOME", "").strip() or os.path.join(home(), ".grok"), "agent-host-daemon")
 
 
 def grokbot_dir() -> str:
@@ -196,7 +206,9 @@ def discover() -> list[Root]:
             "exists": True,
             "default": variant == _cursor_user("Cursor"),
         }
-    if os.path.isdir(cursor) and not any(r["agent"] == "cursor" for r in found.values()):
+    # No chat database: an install that has only ~/.cursor, or only the agent host daemon's store.
+    daemon = os.path.isdir(os.path.join(cursor_host_dir(), "sessions"))
+    if (os.path.isdir(cursor) or daemon) and not any(r["agent"] == "cursor" for r in found.values()):
         found[("cursor", cursor)] = {
             "agent": "cursor",
             "path": cursor,
