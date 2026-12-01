@@ -27,9 +27,10 @@ from dataclasses import dataclass, field
 import yaml
 
 from . import inject
+from .roots import LABELS
 
 AGENTS = ("cursor", "claude", "codex")
-LABELS = {"cursor": "Cursor", "claude": "Claude Code", "codex": "Codex"}
+COLUMN = max(map(len, LABELS.values())) + 2  # a column per agent in the table
 BLOCK_START = "<!-- recall:rules start"
 BLOCK_END = "<!-- recall:rules end -->"
 BLOCK_NOTE = (
@@ -204,9 +205,9 @@ def report(repo: Repo, name: str | None = None) -> str:
     where = repo.root.replace(home, "~", 1)
     lines = [f"{name} · {where}" if name else where, ""]
     width = max([len(_label(s)) for s in repo.sources] + [12]) + 2
-    lines.append("Instructions".ljust(width) + "".join(LABELS[a].ljust(13) for a in AGENTS) + "applies")
+    lines.append("Instructions".ljust(width) + "".join(LABELS[a].ljust(COLUMN) for a in AGENTS) + "applies")
     for s in repo.sources:
-        marks = "".join(("✓" if a in s.seen_by else "·").ljust(13) for a in AGENTS)
+        marks = "".join(("✓" if a in s.seen_by else "·").ljust(COLUMN) for a in AGENTS)
         applies = {
             "always": "always",
             "files": f"files: {s.globs}",
@@ -220,7 +221,7 @@ def report(repo: Repo, name: str | None = None) -> str:
         rows = {a: names for a, names in table.items() if names}
         if rows:
             lines += ["", title]
-            lines += [f"  {LABELS[a]:12} {', '.join(names)}" for a, names in rows.items()]
+            lines += [f"  {LABELS[a]:{COLUMN - 2}} {', '.join(names)}" for a, names in rows.items()]
     lines += ["", *summary(repo)]
     return "\n".join(lines)
 

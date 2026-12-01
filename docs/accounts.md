@@ -69,7 +69,8 @@ session with its own SQLite file, and a second tree of transcripts. When it firs
 chats you already had into that store. Older installs keep chats where they always were, under
 `~/.cursor/projects` and in `state.vscdb`.
 
-recall reads both layouts, and they are one agent: chats stay `cursor`, with the ids they had, so
+recall reads both layouts, and they are one agent, shown as "Cursor (Grok Build)": chats stay
+`cursor`, with the ids they had, so
 `agent="cursor"` filters, notes and commit links carry on. A chat that is in both places is indexed
 once. recall reads the old copy while it is as new as the daemon's, and the daemon's copy once the
 chat goes on there or exists only there; a chat made after the move is indexed from the daemon's

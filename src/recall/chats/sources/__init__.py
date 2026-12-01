@@ -102,7 +102,7 @@ def agents(found=None):
         "claude": ("Claude Code", lambda: claude.detect(cl), {"claude": lambda: claude.items(cl)}),
         "codex": ("Codex", lambda: codex.detect(cx), {"codex": lambda: codex.items(cx)}),
         "cursor": (
-            "Cursor",
+            roots.LABELS["cursor"],
             lambda: cursor.detect(cu),
             {
                 "cursor": lambda: cursor.transcript_items(cu),

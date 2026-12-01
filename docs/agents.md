@@ -1,6 +1,6 @@
 # Other coding agents
 
-recall's three main agents are Claude Code, Codex and Cursor: it reads their history, sets up their
+recall's three main agents are Claude Code, Codex and Cursor (now Grok Build): it reads their history, sets up their
 MCP server, skill and hooks, and turns their chats into notes. Beyond those it is **compatible** with
 37 other agents: it reads the history of 35 of them, and for Windsurf and Warp it only registers its
 MCP server. Compatible means two things and nothing more:

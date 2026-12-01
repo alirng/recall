@@ -483,7 +483,7 @@ def _detect_agents() -> dict[str, int]:
     found = {}
     for key, (name, detect, _) in agents().items():
         n = detect()
-        print(f"  {'✓' if n is not None else '·'} {name:12} {f'{n:,} chats' if n is not None else 'not found'}")
+        print(f"  {'✓' if n is not None else '·'} {name:19} {f'{n:,} chats' if n is not None else 'not found'}")
         if n is not None:
             found[key] = n
     if not found:

@@ -94,7 +94,7 @@ session that answers the question in its top five 98.7% of the time (470 questio
 
 ## How agents use it
 
-| | Claude Code | Codex | Cursor |
+| | Claude Code | Codex | Cursor (Grok Build) |
 | --- | --- | --- | --- |
 | Its chat history is searchable | yes | yes | yes, and older chats on macOS |
 | MCP tools and the `/recall` skill | yes | yes | yes |

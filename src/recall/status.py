@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 from . import paths
+from .roots import LABELS
 
 LIVE_SECONDS = 15 * 60  # a session touched this recently counts as live
 # What makes another chat's open changes worth raising at an edit (situation_for): it is working now,
@@ -55,9 +56,7 @@ EDIT_INDEX_VERSION = 2  # 2: files placed as _resolve places them, with the fold
 RELIST_SECONDS = 300
 LIST_HORIZON = 86400  # a relist keeps transcripts changed this recently, or within the hook's window
 AGENTS = {
-    "claude": "Claude Code",
-    "codex": "Codex",
-    "cursor": "Cursor",
+    **LABELS,
     "gemini": "Gemini CLI",
     "opencode": "OpenCode",
 }
@@ -1271,7 +1270,7 @@ _SCRIPT = re.compile(r"/bin/recall\s+serve(?:\s|$)")
 _MODULE = re.compile(r"(.*?)/bin/python[\d.]*\s+-m\s+recall\s+serve(?:\s|$)")
 _HOSTS = (
     ("cursor-agent", "cursor-agent"),
-    ("cursor", "Cursor"),
+    ("cursor", LABELS["cursor"]),
     ("codex", "Codex"),
     ("claude", "Claude Code"),
     ("gemini", "Gemini CLI"),

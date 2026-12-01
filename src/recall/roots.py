@@ -38,6 +38,9 @@ from dataclasses import dataclass
 from . import paths
 
 AGENTS = ("claude", "codex", "cursor")
+# What each is called to a person. The key stays `cursor` everywhere it is stored or filtered on;
+# its vendor now calls the app Grok Build.
+LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor (Grok Build)"}
 ENV_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 _VAR_AGENT = {v: k for k, v in ENV_VARS.items()}
 # What the agent itself writes once it has run in a folder. A bare projects/ or sessions/ folder is not
@@ -84,9 +87,7 @@ class Root:
 
     @property
     def label(self) -> str:
-        return {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}[self.agent] + (
-            "" if self.default else f" ({self.name})"
-        )
+        return LABELS[self.agent] + ("" if self.default else f" ({self.name})")
 
 
 def home() -> str:

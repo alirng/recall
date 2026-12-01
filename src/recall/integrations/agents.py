@@ -29,7 +29,8 @@ COMPONENTS = ("mcp", "skill", "hook")
 
 SKILL_SOURCE = os.path.join(os.path.dirname(__file__), "skill", "SKILL.md")
 SHARED_SKILLS = os.path.expanduser("~/.agents/skills")  # one copy, linked into each agent
-SKILL_DIRS = {"Claude Code": "~/.claude/skills", "Codex": "~/.codex/skills", "Cursor": "~/.cursor/skills"}
+SKILL_DIRS = {"Claude Code": "~/.claude/skills", "Codex": "~/.codex/skills", "Cursor (Grok Build)": "~/.cursor/skills"}
+LEAD = 19  # the width of the name that starts a report line: the longest of the main agents'
 CLAUDE_SETTINGS = os.path.expanduser("~/.claude/settings.json")  # the default root's, where retention is set
 CODEX_CONFIG = os.path.expanduser("~/.codex/config.toml")
 CURSOR_MCP = os.path.expanduser("~/.cursor/mcp.json")
@@ -90,13 +91,13 @@ def _roots(
     found = harness.discover() if roots is None else roots
     cfg = config.load()
     report = []
-    for agent, label in (("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor")):
+    for agent, label in harness.LABELS.items():
         mine = [r for r in connectable(found, remove) if r.agent == agent]
         if not mine:
-            report.append(f"{label:12} not found, skipped")
+            report.append(f"{label:{LEAD}} not found, skipped")
         for r in mine:
             if not remove and not harness.option(r, "connect", cfg):
-                report.append(f"{r.label:12} skipped: [roots.{r.name}] connect = false")
+                report.append(f"{r.label:{LEAD}} skipped: [roots.{r.name}] connect = false")
                 continue
             report += connect_root(r, cmd, components, dry_run, remove, repoint=repoint)
     return report
@@ -130,7 +131,7 @@ def connect_root(
     repoint: also move hooks that run another existing recall onto `cmd`. Only a person's explicit
     `recall install --repoint` sets it; autopilot never does."""
     f = root_files(root)
-    lead = f"{root.label:12}"
+    lead = f"{root.label:{LEAD}}"
     out = []
     if "mcp" in components:
         mcp = {"claude": _mcp_claude, "codex": _mcp_codex, "cursor": _mcp_cursor}[root.agent]
@@ -390,12 +391,12 @@ def _skill(dry_run: bool = False, remove: bool = False, folders: dict[str, str] 
         if remove:
             if os.path.islink(link) and not dry_run:
                 os.remove(link)
-            report.append(f"{agent:12} skill unlinked")
+            report.append(f"{agent:{LEAD}} skill unlinked")
         elif os.path.isdir(os.path.dirname(folder)) if folders else os.path.isdir(folder):
             if not os.path.lexists(link) and not dry_run:
                 os.makedirs(folder, exist_ok=True)
                 os.symlink(os.path.relpath(shared, folder), link)
-            report.append(f"{agent:12} skill linked at {link}")
+            report.append(f"{agent:{LEAD}} skill linked at {link}")
     target = os.path.join(shared, "SKILL.md")
     if not remove and not dry_run and _read(target) != _read(SKILL_SOURCE):
         os.makedirs(shared, exist_ok=True)
@@ -513,7 +514,7 @@ def _others(components, cmd: str, dry_run: bool, remove: bool = False) -> list[s
     cfg = config.load()
     report, skills = [], {}
     for t in TARGETS:
-        lead = f"{t.label:13}"
+        lead = f"{t.label:{LEAD}}"
         table = (cfg.get("roots") or {}).get(t.key)
         if not remove and isinstance(table, dict) and table.get("connect") is False:
             report.append(f"{lead} skipped: [roots.{t.key}] connect = false")
@@ -527,7 +528,7 @@ def _others(components, cmd: str, dry_run: bool, remove: bool = False) -> list[s
         if t.skills and "skill" in components:
             skills[t.label] = t.skills
     if "mcp" in components:
-        report.append(f"{'Grok Build':12} MCP: {_mcp_grok(cmd, dry_run, remove)}")
+        report.append(f"{'Grok Build CLI':{LEAD}} MCP: {_mcp_grok(cmd, dry_run, remove)}")
     if skills:
         report += _skill(dry_run, remove, skills)
     return report
@@ -659,7 +660,9 @@ def _hook_agent(
     """Claude Code reads SessionStart output into the session's context, so new, resumed and compacted
     sessions all start with the memory block. Codex runs its hooks from hooks.json once you have trusted
     them in /hooks; Cursor reloads hooks.json on save."""
-    label = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}[agent]
+    from .. import roots
+
+    label = roots.LABELS[agent]
     if not os.path.isdir(os.path.dirname(path)):
         return f"{label} not found, skipped"
     report = _hook_file(path, agent, cmd, dry_run, remove, agent == "cursor", allow, repoint)
