@@ -505,7 +505,7 @@ struct SetupView: View {
             intro("Your agents", "recall found these on your Mac. It copies their chats into one search index here, so each agent can find what the others did.", p)
             if model.agents.isEmpty {
                 Text("No coding agent found yet.").foregroundStyle(p.ink)
-                Text("Open Claude Code, Codex or Cursor once. recall finds it when it appears.")
+                Text("Open Claude Code, Codex or Cursor (Grok Build) once. recall finds it when it appears.")
                     .foregroundStyle(p.muted).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(model.agents) { a in

@@ -3,6 +3,14 @@
 Recall is the Mac app. It has its own version and runs on recall, the engine, which keeps
 [its own changelog](https://github.com/alirng/recall/blob/main/CHANGELOG.md).
 
+## [0.1.2] - Unreleased
+
+### Changed
+
+- **Cursor shows as Cursor (Grok Build)**, the name recall 0.6.4 gives it, now that its vendor calls the
+  app Grok Build. The window's sidebar keeps the shorter Cursor, which fits its width. Chats from the
+  `grok` CLI show as Grok Build.
+
 ## [0.1.1] - 2026-11-17
 
 Powered by recall 0.6.3.
