@@ -104,7 +104,11 @@ def agents(found=None):
         "cursor": (
             "Cursor",
             lambda: cursor.detect(cu),
-            {"cursor": lambda: cursor.transcript_items(cu), "cursor-legacy": lambda: cursor.legacy_items(cu)},
+            {
+                "cursor": lambda: cursor.transcript_items(cu),
+                "cursor-legacy": lambda: cursor.legacy_items(cu),
+                "cursor-host": lambda: cursor.host_items(cu),
+            },
         ),
         "grokbot": ("Grok Bot", grokbot.detect, {"grokbot": grokbot.items}),
     }

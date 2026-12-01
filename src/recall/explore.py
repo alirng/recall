@@ -850,7 +850,8 @@ def _past_cursor(index) -> list[Past]:
     projects = dict(index.execute("select native_id, project from sessions where agent = 'cursor'"))
     transcripts = {
         os.path.basename(p)[:-6]: p
-        for p in glob.glob(os.path.join(cursor.PROJECTS, "*", "agent-transcripts", "*", "subagents", "*.jsonl"))
+        for pattern in reversed(cursor.transcript_globs("subagents", "*.jsonl"))  # ~/.cursor's copy wins
+        for p in glob.glob(pattern)
     }
     out = []
     for cid, kind, parent, ws, ts, start in rows:

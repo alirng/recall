@@ -814,7 +814,7 @@ def cmd_autopilot(a) -> None:
 
 
 def cmd_doctor(a) -> None:
-    from . import autopilot, power
+    from . import autopilot, power, roots
     from .chats import indexer
     from .chats.sources import codex
     from .memory import runs
@@ -826,6 +826,9 @@ def cmd_doctor(a) -> None:
     home = os.path.expanduser("~")
     for r in rows:
         where = r["path"].replace(home, "~") + (f"  [{r['data'].replace(home, '~')}]" if r["data"] else "")
+        daemon = roots.cursor_host_dir()  # Cursor 3.32 and later (Grok Build) keeps chats here too
+        if r["agent"] == "cursor" and os.path.isdir(os.path.join(daemon, "sessions")):
+            where += f"  [{daemon.replace(home, '~')}]"
         state = autopilot.state_of(r)
         if state == "waiting":
             text = "waiting for first launch (the agent has not used this folder yet; recall writes nothing there)"
@@ -848,6 +851,9 @@ def cmd_doctor(a) -> None:
                 text += ", approval pending: Cursor asks once per project before it loads a new MCP server"
             elif r["approval"]:
                 text += f", approved in {r['approval']['approved']} of {r['approval']['projects']} Cursor projects"
+                if r["approval"].get("daemon") is not None:
+                    listed = "approved" if r["approval"]["daemon"] else "not approved yet"
+                    text += f", {listed} in the agent host's list (Grok Build)"
         seen = f"{r['chats']:,} chats, last indexed {_ago(r['indexed_at'])}" if "chats" in r else "not indexed yet"
         if not r["index"]:
             seen = f"not indexed ([roots.{r['root']}] index = false)"
@@ -1136,7 +1142,9 @@ def _parser() -> argparse.ArgumentParser:
     sp = command("index", cmd_index, "index new and changed chats")
     sp.add_argument("--force", action="store_true", help="re-read every chat")
     sp.add_argument(
-        "--source", action="append", help="claude, codex, cursor, cursor-legacy or another agent (docs/agents.md)"
+        "--source",
+        action="append",
+        help="claude, codex, cursor, cursor-legacy, cursor-host or another agent (docs/agents.md)",
     )
     sp.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     for name, help_text in (("search", "find chats by topic"), ("recent", "most recently active chats")):

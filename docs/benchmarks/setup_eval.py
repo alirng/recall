@@ -177,6 +177,74 @@ def cursor_build(sb: str, app: str, email: str, chat: str, cid: str) -> None:
     con.close()
 
 
+def cursor_host(sb: str, sessions: list[dict], approved: bool = False) -> None:
+    """The agent host daemon's store (Cursor 3.32 and later, which the vendor calls Grok Build), as
+    chats/sources/cursor.py describes it. Each session: id, chat, and optionally origin, ms (when it
+    was last updated), parent (the session that started it) and folder. approved: recall is on the
+    daemon's list of approved MCP servers."""
+    host = os.path.join(sb, ".grok", "agent-host-daemon")
+    os.makedirs(os.path.join(host, "sessions"), exist_ok=True)
+    data = sqlite3.connect(os.path.join(host, "data.sqlite"))
+    data.execute("create table ItemTable (key text unique on conflict replace, value blob)")
+    jput(os.path.join(host, "mcp", "mcp-approvals.json"), ["user-recall-0a1b2c3d4e5f"] if approved else [])
+    for n, one in enumerate(sessions):
+        sid, ms = one["id"], one.get("ms", 1_790_000_000_000)
+        folder = os.path.join(host, "sessions", sid)
+        os.makedirs(folder)
+        con = sqlite3.connect(os.path.join(folder, "session.sqlite"))
+        con.execute("create table ItemTable (key text unique on conflict replace, value blob)")
+        con.execute("create table cursorDiskKV (key text unique on conflict replace, value blob)")
+        turns = [
+            {"role": "user", "content": "<user_info>\nOS Version: darwin\n</user_info>"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "<system_reminder>\nBe brief.\n</system_reminder>"},
+                    {"type": "text", "text": f"<user_query>\n{one['chat']}\n</user_query>"},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "reasoning", "text": "thinking it over"},
+                    {"type": "tool-call", "toolCallId": f"call-{n}", "toolName": "Read", "args": {"path": "a.py"}},
+                ],
+            },
+            {
+                "role": "tool",
+                "content": [
+                    {"type": "tool-result", "toolCallId": f"call-{n}", "toolName": "Read", "result": "contents"}
+                ],
+            },
+            {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+        ]
+        for i, turn in enumerate(turns):
+            blob = json.dumps(turn).encode()
+            digest = hashlib.sha256(blob).digest()
+            con.execute("insert into cursorDiskKV values (?,?)", (f"agentKv:blob:{digest.hex()}", blob))
+            con.execute("insert into cursorDiskKV values (?,?)", (f"agentHost:prompt:{i:012d}", digest))
+        con.commit()
+        con.close()
+        jput(
+            os.path.join(folder, "meta.json"),
+            {
+                "schemaVersion": 1,
+                "sessionId": sid,
+                "origin": one.get("origin", "local"),
+                "createdAtMs": ms,
+                "updatedAtMs": ms,
+                "title": f"daemon chat {n}",
+                "isArchived": False,
+                "workspacePaths": [one.get("folder", os.path.join(sb, "code", "app"))],
+            },
+        )
+        if one.get("parent"):
+            key = f"agentHostDaemon:subagentChild:{one['parent']}:call-{n}"
+            data.execute("insert into ItemTable values (?,?)", (key, json.dumps(sid).encode()))
+    data.commit()
+    data.close()
+
+
 def cursor_home(sb: str) -> None:
     jput(
         os.path.join(sb, ".cursor", "mcp.json"),
@@ -1373,6 +1441,77 @@ def cursor_data_check(sb: str, ctx: dict) -> list[str]:
     return errs
 
 
+HOST_NEW = "a question asked after the daemon took over"
+
+
+def host_build(sb: str) -> None:
+    """An older Cursor install that an update moved onto the agent host daemon: the daemon copied the
+    one old chat (cu-1) and has since been given a new chat and a subagent of it."""
+    shell_rc(sb, alias=False)
+    cursor_home(sb)
+    cursor_build(sb, "Cursor", EMAILS["cursor"], "how do I retry a failing request", "cu-1")
+    now = int(time.time() * 1000)
+    cursor_host(
+        sb,
+        [
+            {"id": "cu-1", "chat": "how do I retry a failing request", "origin": "migrated-from-renderer-cas"},
+            {"id": "cu-new", "chat": HOST_NEW, "ms": now},
+            {"id": "cu-sub", "chat": "list the retry helpers", "ms": now, "parent": "cu-new"},
+        ],
+        approved=True,
+    )
+    turn_on(sb)
+
+
+def host_act(sb: str, ctx: dict) -> None:
+    seg(sb, ctx, "connect", lambda: autopilot_run(sb))
+    seg(sb, ctx, "install", lambda: run(sb, "install")[1])
+    ctx["found"] = run(sb, "search", "asked after the daemon took over")[1]
+
+
+def _host_chats(sb: str) -> dict[str, tuple]:
+    db = os.path.join(sb, ".agents", "recall", "recall.db")
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    return {r[0]: r[1:] for r in con.execute("select id, source, origin, n_messages, first_prompt from sessions")}
+
+
+def host_check(sb: str, ctx: dict) -> list[str]:
+    errs = []
+    chats = _host_chats(sb)
+    if sorted(chats) != ["cursor:cu-1", "cursor:cu-new", "cursor:cu-sub"]:
+        errs.append(f"indexed {sorted(chats)}: the copied chat once, and the daemon's two new ones")
+        return errs
+    if "state.vscdb#" not in chats["cursor:cu-1"][0]:
+        errs.append("the chat the daemon copied was read from the daemon, not from Cursor's own database")
+    if chats["cursor:cu-new"][2] != 2 or chats["cursor:cu-new"][3] != HOST_NEW:
+        errs.append(f"the daemon's chat should be the question and the answer only: {chats['cursor:cu-new'][2:]}")
+    if chats["cursor:cu-sub"][1] != "subagent":
+        errs.append("a session another session started is not marked a subagent")
+    if "cu-new" not in ctx["found"]:
+        errs.append("search does not find the chat made in the daemon's store")
+    if not os.path.exists(os.path.join(sb, ".cursor", "mcp.json.recall-backup")):
+        errs.append("~/.cursor/mcp.json was changed without a backup")
+    if "approved in the agent host's list" not in ctx["segments"][-1]["out"]:
+        errs.append("doctor does not count the approval in the daemon's list")
+    return errs
+
+
+def host_only_build(sb: str) -> None:
+    """Only the daemon's store: no ~/.cursor and no Cursor data folder."""
+    shell_rc(sb, alias=False)
+    cursor_host(sb, [{"id": "cu-new", "chat": HOST_NEW, "ms": int(time.time() * 1000)}])
+    turn_on(sb)
+
+
+def host_only_check(sb: str, ctx: dict) -> list[str]:
+    errs = []
+    if os.path.exists(os.path.join(sb, ".cursor")):
+        errs.append("recall created ~/.cursor, though only the daemon's store exists")
+    if ctx["indexed"] != {"cursor": 1}:
+        errs.append(f"indexed {ctx['indexed']}: the chat in the daemon's store should be indexed")
+    return errs
+
+
 def skill_act(sb: str, ctx: dict) -> None:
     seg(sb, ctx, "connect", lambda: autopilot_run(sb), judged=False)
     skill = os.path.join(sb, ".agents", "skills", "recall", "SKILL.md")
@@ -1592,6 +1731,13 @@ SCENARIOS = {
         links_check,
     ),
     "cursor-data-only": ("Cursor's data folder but no ~/.cursor", cursor_data_build, connect_act, cursor_data_check),
+    "cursor-host": (
+        "Cursor 3.32+ (Grok Build): the daemon's copy of an old chat, and its new chats",
+        host_build,
+        host_act,
+        host_check,
+    ),
+    "cursor-host-only": ("only the agent host daemon's store", host_only_build, connect_act, host_only_check),
     "edited-skill": ("an edited SKILL.md is kept before it is replaced", fresh("claude")[0], skill_act, skill_check),
 }
 SCENARIOS.update(
@@ -1642,6 +1788,8 @@ OPTIONS = {
         "no_readback": True,
     },
     "cursor-data-only": {"no_readback": True},
+    "cursor-host": {},
+    "cursor-host-only": {"no_readback": True},
     "edited-skill": {},
 }
 OPTIONS.update(

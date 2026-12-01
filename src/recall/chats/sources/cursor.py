@@ -1,11 +1,21 @@
-"""Cursor keeps chats in two places.
+"""Cursor, which its vendor now calls Grok Build, keeps chats in three places.
 
 * Agent transcripts: ~/.cursor/projects/<path-slug>/agent-transcripts/<id>/<id>.jsonl
 * Older composer chats: rows in the global state.vscdb (cursorDiskKV), with a
   composerData:<id> header and one bubbleId:<id>:<bubble> row per message.
+* The agent host daemon's store (Cursor 3.32 and later, HOST below): sessions/<id>/meta.json with the
+  title, times and workspace folders, sessions/<id>/session.sqlite with the conversation, a second
+  projects/<path-slug>/agent-transcripts tree, and data.sqlite, which says which session started which.
+  In session.sqlite, cursorDiskKV rows `agentHost:prompt:<n>` hold 32-byte blob ids in order and
+  `agentKv:blob:<hex>` holds each message as JSON: a role (user, assistant, tool) and its content, a
+  string or a list of parts (text, tool-call, tool-result, reasoning, image).
 
-Both share composer ids, so the database also supplies titles and timestamps for
-transcripts. The database is opened read-only and is never written.
+All three share composer ids, and the daemon began by copying the chats of the first two into its own
+store, so one chat can be in all of them. It is indexed once, as cursor:<id>: a transcript is read from
+the daemon's tree only where its file has grown past ~/.cursor's, and a daemon session only when no
+older copy is as new (_covered).
+The database also supplies titles and timestamps for transcripts. Every file is opened read-only and
+none is ever written.
 """
 
 import contextlib
@@ -17,15 +27,22 @@ import sqlite3
 from functools import cache, lru_cache
 from urllib.parse import unquote
 
+from ... import roots as harness
 from ..errors import Calls, ToolError, position, signature
-from ..transcript import Session, clean_user_text
-from . import Incomplete, Item, append, iso_ts, read_jsonl, text_blocks
+from ..transcript import Session, clean_assistant_text, clean_user_text
+from . import Incomplete, Item, append, iso_ts, open_ro, read_jsonl, text_blocks
 
-CHAT_SCHEMA = "2026-10-16 a transcript without a creation time starts at its file's mtime where there is no birth time"
+CHAT_SCHEMA = "2026-12-01 the agent host daemon's sessions and transcripts are read, one copy per chat"
 
 PROJECTS = os.path.expanduser("~/.cursor/projects")  # one folder for every Cursor build (roots.py)
 USER_DIR = os.path.expanduser("~/Library/Application Support/Cursor/User")  # the default build's
 STATE_DB = os.path.join(USER_DIR, "globalStorage", "state.vscdb")
+HOST = harness.cursor_host_dir()  # the agent host daemon's folder
+HOST_PROJECTS = os.path.join(HOST, "projects")
+HOST_SESSIONS = os.path.join(HOST, "sessions")
+# A daemon session and an older copy of the chat count as equally new within this many seconds: the
+# stores stamp one turn at slightly different moments.
+SAME_MOMENT = 120
 
 
 def _state_db(root) -> str:
@@ -130,7 +147,7 @@ def _real_folder(cid: str, state_db: str = STATE_DB, depth: int = 0) -> str | No
 def _fresh() -> None:
     """Forget what earlier runs learned about folders: the MCP server indexes in-process, so
     workspaces, transcripts and chats added since must be seen."""
-    for cached in (_workspace_folders, _transcript_slugs, _real_folder):
+    for cached in (_workspace_folders, _transcript_slugs, _real_folder, _transcript_files, _host_parents):
         cached.cache_clear()
 
 
@@ -155,9 +172,19 @@ def _transcript_slugs() -> dict[str, str]:
     """composer id -> the project slug its transcript sits under, subagents' included."""
     out = {}
     for pattern in (("*.jsonl",), ("subagents", "*.jsonl")):
-        for path in glob.glob(os.path.join(PROJECTS, "*", "agent-transcripts", "*", *pattern)):
-            out.setdefault(os.path.basename(path)[:-6], path[len(PROJECTS) + 1 :].split(os.sep)[0])
+        for projects in (PROJECTS, HOST_PROJECTS):
+            for path in glob.glob(os.path.join(projects, "*", "agent-transcripts", "*", *pattern)):
+                out.setdefault(os.path.basename(path)[:-6], _slug(path))
     return out
+
+
+def _slug(path: str) -> str:
+    """The project slug a transcript sits under, in either tree."""
+    parts = path.split(os.sep)
+    for i in range(len(parts) - 1, 0, -1):
+        if parts[i] == "agent-transcripts":
+            return parts[i - 1]
+    return ""
 
 
 def _spawned(header: dict) -> bool:
@@ -169,9 +196,13 @@ def _spawned(header: dict) -> bool:
 
 def detect(roots=None) -> int | None:
     builds = _builds(roots)
-    if not (os.path.isdir(PROJECTS) or builds):
+    if not (os.path.isdir(PROJECTS) or builds or os.path.isdir(HOST_SESSIONS)):
         return None
-    n = len(_transcript_paths())
+    paths = _transcript_paths()
+    n = len(paths)
+    if not builds:  # no chat database: the daemon's sessions are the only other count there is
+        have = {os.path.basename(p)[:-6] for p in paths}
+        n += sum(1 for name in _host_sessions() if name not in have)
     for _, state_db in builds:
         con = _db(state_db)
         if con is not None:
@@ -182,8 +213,45 @@ def detect(roots=None) -> int | None:
     return n
 
 
+def transcript_globs(*tail: str) -> list[str]:
+    """The glob for chat transcripts in each tree that holds them; `tail` replaces the file part."""
+    tail = tail or ("*.jsonl",)
+    return [os.path.join(p, "*", "agent-transcripts", "*", *tail) for p in (PROJECTS, HOST_PROJECTS)]
+
+
+@lru_cache(maxsize=1)
+def _transcript_files() -> tuple[tuple[str, ...], dict[str, str]]:
+    """Every transcript to read, and composer id -> the chat's largest transcript (the one that went on
+    being written). Cursor writes a chat's transcript under each project folder it was opened in, and all
+    of those are read, as they always were. The daemon's tree began as a copy of ~/.cursor's, so a file
+    there is read only where ~/.cursor's file for the same project and chat is smaller, or missing."""
+    paths: list[str] = []
+    largest: dict[str, tuple[int, str]] = {}
+    known: dict[tuple[str, str], int] = {}
+    for projects in (PROJECTS, HOST_PROJECTS):
+        for path in glob.glob(os.path.join(projects, "*", "agent-transcripts", "*", "*.jsonl")):
+            cid = os.path.basename(path)[:-6]
+            try:
+                size = os.path.getsize(path)
+            except OSError:  # deleted since the listing
+                continue
+            at = (_slug(path), cid)
+            if projects == PROJECTS:
+                known[at] = size
+            elif known.get(at, -1) >= size:
+                continue
+            paths.append(path)
+            if cid not in largest or size > largest[cid][0]:
+                largest[cid] = (size, path)
+    return tuple(paths), {cid: path for cid, (_, path) in largest.items()}
+
+
+def _transcripts() -> dict[str, str]:
+    return _transcript_files()[1]
+
+
 def _transcript_paths():
-    return glob.glob(os.path.join(PROJECTS, "*", "agent-transcripts", "*", "*.jsonl"))
+    return list(_transcript_files()[0])
 
 
 def transcript_items(roots=None):
@@ -204,7 +272,7 @@ def load_transcript(path: str, builds: list[tuple[str, str]] | None = None, erro
     errors=False skips the tool errors, whose bubbles are read from that database: a caller that only
     wants the words (the status line, a hook) should not pay for them."""
     cid = os.path.basename(path)[:-6]
-    slug = path[len(PROJECTS) + 1 :].split(os.sep)[0]
+    slug = _slug(path)
     s = Session("cursor", cid, path)
     header, owner, owner_db = {}, None, (builds or [("cursor", STATE_DB)])[0][1]
     for name, state_db in builds or [("cursor", STATE_DB)]:
@@ -213,13 +281,23 @@ def load_transcript(path: str, builds: list[tuple[str, str]] | None = None, erro
             owner, owner_db = name, state_db
             break
     s.root = owner or (builds[0][0] if builds else "cursor")
-    s.project = composer_folder(cid, owner_db) or slug_to_path(slug) or slug
-    s.title = header.get("name")
+    # A chat made since the daemon took over has no row in any build's database, and one carried on
+    # there is no longer updated in it: the daemon's own record of the session says when it was.
+    daemon = path.startswith(HOST_PROJECTS + os.sep)
+    meta = _host_meta(os.path.join(HOST_SESSIONS, cid)) if daemon or not header else {}
+    s.project = composer_folder(cid, owner_db) or _host_folder(meta) or slug_to_path(slug) or slug
+    s.title = header.get("name") or meta.get("title") or None
     if _spawned(header):
         s.origin = "subagent"
+    elif not header and (parent := _host_parents().get(cid)):
+        s.origin, s.parent = "subagent", f"cursor:{parent}"
     st = os.stat(path)
-    s.started_at = iso_ts(header.get("createdAt")) or getattr(st, "st_birthtime", st.st_mtime)  # Linux has none
+    s.started_at = (
+        iso_ts(header.get("createdAt")) or iso_ts(meta.get("createdAtMs")) or getattr(st, "st_birthtime", st.st_mtime)
+    )  # Linux has no birth time
     s.updated_at = iso_ts(header.get("lastUpdatedAt")) or st.st_mtime
+    if daemon:
+        s.updated_at = max(s.updated_at, iso_ts(meta.get("updatedAtMs")) or st.st_mtime)
     for d in read_jsonl(path):
         role = d.get("role")
         if role not in ("user", "assistant"):
@@ -233,6 +311,196 @@ def load_transcript(path: str, builds: list[tuple[str, str]] | None = None, erro
     if errors:
         s.tool_errors = _transcript_errors(cid, header, s.messages, owner_db)
     return s
+
+
+# --- the agent host daemon's store ----------------------------------------------------------
+
+
+def _host_sessions() -> list[str]:
+    try:
+        return [e.name for e in os.scandir(HOST_SESSIONS) if e.is_dir()]
+    except OSError:
+        return []
+
+
+def _host_meta(folder: str) -> dict:
+    try:
+        with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def _host_folder(meta: dict) -> str | None:
+    folders = meta.get("workspacePaths")
+    return folders[0] if isinstance(folders, list) and folders and isinstance(folders[0], str) else None
+
+
+@lru_cache(maxsize=1)
+def _host_parents() -> dict[str, str]:
+    """session id -> the session that started it, from the daemon's own database: a row
+    `agentHostDaemon:subagentChild:<parent>:<tool call>` holds the child's id."""
+    con = open_ro(os.path.join(HOST, "data.sqlite")) if os.path.exists(os.path.join(HOST, "data.sqlite")) else None
+    if con is None:
+        return {}
+    out = {}
+    prefix = "agentHostDaemon:subagentChild:"
+    with contextlib.suppress(sqlite3.Error), contextlib.closing(con):
+        for key, value in con.execute(
+            "select key, value from ItemTable where key >= ? and key < ?", (prefix, prefix[:-1] + ";")
+        ).fetchall():
+            child = _json_value(value)
+            parent = key[len(prefix) :].split(":", 1)[0]
+            if isinstance(child, str) and child and parent and child != parent:
+                out[child] = parent
+    return out
+
+
+def _json_value(value):
+    """A value of the daemon's tables, which stores its JSON as a blob."""
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    try:
+        return json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+_HAS_CONVERSATION = (
+    "select 1 from cursorDiskKV where key = ? and case when json_valid(value) then json_type(value) = 'object'"
+    " and (json_array_length(value, '$.conversation') > 0"
+    " or json_array_length(value, '$.fullConversationHeadersOnly') > 0) end"
+)
+
+
+def _covered(cid: str, meta: dict, updated: float, copied_at: float, builds: list[tuple[str, str]]) -> bool:
+    """Whether an older store already gives the index this chat as the daemon holds it.
+
+    Its transcript is as new as the session. Or the daemon copied the session from Cursor's own
+    stores (origin "migrated-...") and nothing has been said in it since (it was last updated well
+    before its meta.json was written), and the chat it was copied from is still there to be read:
+    a transcript, or a composer with a conversation in a build's database."""
+    path = _transcripts().get(cid)
+    try:
+        written = os.path.getmtime(path) if path else None
+    except OSError:
+        written = None
+    if written is not None and written >= updated - SAME_MOMENT:
+        return True
+    if not str(meta.get("origin") or "").startswith("migrated") or updated >= copied_at - SAME_MOMENT:
+        return False
+    if written is not None:
+        return True
+    for _, state_db in builds:
+        con = _db(state_db)
+        with contextlib.suppress(sqlite3.Error):
+            if con is not None and con.execute(_HAS_CONVERSATION, (f"composerData:{cid}",)).fetchone():
+                return True
+    return False
+
+
+def host_items(roots=None):
+    """One item per daemon session. Its fingerprint is three stats, so a session that has not changed
+    costs nothing more; one that has is opened only if no older copy covers it (load_host)."""
+    if roots is not None and not roots:
+        return
+    _fresh()
+    builds = _builds(roots)
+    for name in _host_sessions():
+        folder = os.path.join(HOST_SESSIONS, name)
+        db = os.path.join(folder, "session.sqlite")
+        stamps = []
+        for path in (db, db + "-wal", os.path.join(folder, "meta.json")):
+            try:
+                st = os.stat(path)
+                stamps.append(f"{st.st_mtime_ns}:{st.st_size}")
+            except OSError:
+                stamps.append("")
+        if stamps[0] and stamps[2]:  # a session still being created has one of the two
+            yield Item(db, "|".join(stamps), lambda f=folder, b=builds: load_host(f, b))
+
+
+_PROMPT = (
+    "select b.value from cursorDiskKV p join cursorDiskKV b on b.key = 'agentKv:blob:' || lower(hex(p.value))"
+    " where p.key >= 'agentHost:prompt:' and p.key < 'agentHost:prompt;' order by p.key"
+)
+
+
+def load_host(folder: str, builds: list[tuple[str, str]] | None = None) -> Session | None:
+    """A daemon session, or None when an older store holds the same chat (see _covered). Only the
+    words are read: a tool result here does not say whether its call failed."""
+    builds = [("cursor", STATE_DB)] if builds is None else builds
+    cid = os.path.basename(folder)
+    meta = _host_meta(folder)
+    db = os.path.join(folder, "session.sqlite")
+    try:
+        copied_at = os.path.getmtime(os.path.join(folder, "meta.json"))
+    except OSError:
+        return None
+    created = iso_ts(meta.get("createdAtMs"))
+    updated = iso_ts(meta.get("updatedAtMs")) or created or copied_at
+    if _covered(cid, meta, updated, copied_at, builds):
+        return None
+    con = open_ro(db)
+    if con is None:
+        raise sqlite3.OperationalError(f"cannot open {db}")
+    with contextlib.closing(con):
+        rows = con.execute(_PROMPT).fetchall()
+    # "#": a database-backed copy, like a composer's (archive.kind), which it reads the same as. A
+    # transcript words the assistant's turns differently, so the two are never merged into one chat.
+    s = Session("cursor", cid, f"{db}#agentHost")
+    header, owner, owner_db = {}, None, None
+    for name, state_db in builds:
+        header = _kv(f"composerData:{cid}", state_db) or {}
+        if header:
+            owner, owner_db = name, state_db
+            break
+    s.root = owner or (builds[0][0] if builds else "cursor")
+    s.title = meta.get("title") or header.get("name") or None
+    # A chat the builds' databases know keeps the folder it was indexed under before.
+    s.project = (composer_folder(cid, owner_db) if owner_db else None) or _host_folder(meta)
+    s.project = s.project or ((slug := _transcript_slugs().get(cid)) and (slug_to_path(slug) or slug)) or None
+    if parent := _host_parents().get(cid):
+        s.origin, s.parent = "subagent", f"cursor:{parent}"
+    elif _spawned(header):
+        s.origin = "subagent"
+    s.started_at = created or updated
+    s.updated_at = updated
+    for (value,) in rows:
+        d = _json_value(value)
+        role = d.get("role") if isinstance(d, dict) else None
+        if role not in ("user", "assistant"):
+            continue
+        text = text_blocks(d.get("content"), ("text",))
+        text = _host_said(text) if role == "user" else clean_assistant_text(_THINK.sub("", text))
+        append(s.messages, role, text, None)
+    return s
+
+
+# The daemon stores what the model was sent. A person's words are inside <user_query>; a user turn
+# without one is the harness's (context blocks, reminders, a summary after compaction) or, in a
+# subagent, the task its parent wrote after such blocks.
+_HOST_BLOCK = re.compile(r"<([a-z]+(?:_[a-z]+)+|timestamp|rules|uuid)(?:\s[^>]*)?>.*?</\1>", re.S)
+_HOST_SUMMARY = ("[Previous conversation summary]", "Your conversation was summarized")
+_HOST_MCP_NOTE = re.compile(
+    r"\AIf the available MCP tools do not fully support what the user asked you to do,"
+    r".*?unless the user explicitly asks you to use the browser\.\s*",
+    re.S,
+)
+_THINK = re.compile(r"<think>.*?</think>", re.S)
+_REMINDER = re.compile(r"<system_reminder>.*?</system_reminder>", re.S)  # also inside a <user_query>
+
+
+def _host_said(text: str) -> str:
+    if "<user_query>" not in text:
+        text = _HOST_MCP_NOTE.sub("", _HOST_BLOCK.sub("", text).strip())
+        if text.startswith(_HOST_SUMMARY):
+            return ""
+    return _REMINDER.sub("", clean_user_text(text)).strip()
 
 
 def database_files(roots=None) -> list[str]:

@@ -182,8 +182,8 @@ def _cursor_chat(folder: str) -> tuple[str, list[str]] | None:
         slugs.add(contexts._slug(path))
         path = os.path.dirname(path)
     now, live = time.time(), []
-    for p in glob.glob(os.path.join(cursor.PROJECTS, "*", "agent-transcripts", "*", "*.jsonl")):
-        slug = p[len(cursor.PROJECTS) + 1 :].split(os.sep)[0]
+    for p in (p for pattern in cursor.transcript_globs() for p in glob.glob(pattern)):
+        slug = cursor._slug(p)
         try:
             age = now - os.path.getmtime(p)
         except OSError:

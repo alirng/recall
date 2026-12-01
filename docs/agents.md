@@ -40,7 +40,7 @@ agent found is read; a list of names limits it.
 | Antigravity (`antigravity`) | plaintext `brain/<id>/.system_generated/logs/transcript_full.jsonl`; for older chats the agent's own plan files | `~/.gemini/config/mcp_config.json` and `~/.gemini/antigravity/mcp_config.json` |
 | Gemini CLI (`gemini`) | `~/.gemini/tmp/*/chats` (JSONL, and the JSON before 0.39) | `~/.gemini/settings.json` |
 | Qwen Code (`qwen`), iFlow (`iflow`) | `~/.qwen/projects/*/chats`, `~/.iflow/projects` | `~/.qwen/settings.json` |
-| Grok Build (`grok`) | `~/.grok/sessions` | `~/.grok/config.toml` |
+| Grok Build, the `grok` CLI (`grok`) | `~/.grok/sessions` | `~/.grok/config.toml`, once the CLI has used `~/.grok` |
 | Kimi Code (`kimi`) | `~/.kimi-code/sessions/*/*/agents/*/wire.jsonl` | `~/.kimi-code/mcp.json` |
 | Pi (`pi`) and its forks Oh My Pi (`omp`), Prime Agent (`prime`), OMO (`omo`), StepCode (`stepcode`), Senpi (`senpi`), gajae-code (`gjc`), Kimchi (`kimchi`) | each fork's `sessions/` under its own agent folder | none: Pi has no MCP client |
 | OpenClaw (`openclaw`) | `~/.openclaw/agents/*/sessions/*.jsonl` and its SQLite store | none yet |
@@ -106,6 +106,9 @@ skipped.
 
 ## Known limits
 
+- **Grok Build is two things.** The `grok` CLI in the table is one. The app that was Cursor is the other:
+  it keeps its chats in `~/.grok/agent-host-daemon`, and recall reads those as `cursor` chats (see
+  [accounts.md](accounts.md#cursor-and-grok-build)).
 - **YAML and commented configs.** Goose, Hermes and Continue keep MCP servers in YAML, and Zed's (and sometimes
   VS Code's, Amp's or OpenCode's) settings file allows comments. recall does not rewrite those: add the server
   by hand (`recall install` names the file).

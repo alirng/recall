@@ -128,7 +128,7 @@ def report(deep: bool = True) -> list[dict]:
                 "parts": have,
                 "connected": bool(have) and all(have.values()),
                 "needs_trust": r.agent == "codex" and bool(have.get("hook")),
-                "needs_approval": bool(approval) and approval["approved"] == 0,
+                "needs_approval": bool(approval) and approval["approved"] == 0 and not approval["daemon"],
                 "approval": approval,
                 "message_chat_unasked": unasked,  # Codex runs message_chat without asking: `recall install` fixes it
                 "connect": connect,

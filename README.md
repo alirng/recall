@@ -203,6 +203,8 @@ written to the repo. More in [docs/commit-links.md](docs/commit-links.md).
 ## Several accounts and installs
 
 A personal and a work account, or Cursor next to Cursor Nightly, means several agent folders.
+Cursor is now called Grok Build and newer versions keep chats in `~/.grok`: recall reads both
+layouts as one agent, each chat once ([docs/accounts.md](docs/accounts.md#cursor-and-grok-build)).
 recall finds each one, indexes it, and connects it; `recall doctor` lists them:
 
 ```text

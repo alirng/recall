@@ -200,18 +200,27 @@ def cursor_approval(root) -> dict[str, int]:
     """Cursor loads an MCP server from mcp.json only after the person approves it, once per project:
     ~/.cursor/projects/<slug>/mcp-approvals.json is a JSON list of "<server>-<hash of its entry>".
     How many projects hold an approval for recall (any entry; Cursor asks again when the entry changes).
+    From Cursor 3.32 the agent host daemon keeps one more list for every project
+    (<daemon>/mcp/mcp-approvals.json), whose entries for a server in ~/.cursor/mcp.json start "user-":
+    "daemon" is whether recall is on it, None where there is no such list.
     Read only, and only for `recall doctor`."""
-    approved = total = 0
-    for f in glob.glob(os.path.join(root.path, "projects", "*", "mcp-approvals.json")):
-        total += 1
+    from .. import roots as harness
+
+    def listed(path: str) -> bool:
         try:
-            with open(f, encoding="utf-8") as fh:
+            with open(path, encoding="utf-8") as fh:
                 names = json.load(fh)
         except (OSError, ValueError):
-            continue
-        if isinstance(names, list) and any(str(n).startswith(NAME + "-") for n in names):
-            approved += 1
-    return {"approved": approved, "projects": total}
+            return False
+        return isinstance(names, list) and any(str(n).startswith((NAME + "-", f"user-{NAME}-")) for n in names)
+
+    files = glob.glob(os.path.join(root.path, "projects", "*", "mcp-approvals.json"))
+    daemon = os.path.join(harness.cursor_host_dir(), "mcp", "mcp-approvals.json")
+    return {
+        "approved": sum(map(listed, files)),
+        "projects": len(files),
+        "daemon": listed(daemon) if os.path.exists(daemon) else None,
+    }
 
 
 # --- MCP server ---------------------------------------------------------------
@@ -583,11 +592,22 @@ def _unlisted(path: str, config: dict) -> None:
     _write(path, _read(backup))
 
 
+def _grok_cli_used(folder: str) -> bool:
+    """Whether the `grok` CLI has used ~/.grok. Cursor 3.32 and later makes the folder too, for its agent
+    host daemon and its Agents Window (agent-host-daemon*, build-desktop): those alone are not the CLI,
+    and the app reads its servers from ~/.cursor/mcp.json."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return False
+    return any(not n.startswith(("agent-host-daemon", "build-desktop", ".")) for n in names)
+
+
 def _mcp_grok(cmd: str, dry_run: bool, remove: bool) -> str:
     from .. import roots
 
     path = roots.expand(GROK_CONFIG)
-    if not os.path.isdir(os.path.dirname(path)):
+    if not _grok_cli_used(os.path.dirname(path)):
         return "not found, skipped"
     text = _read(path)
     registered = f"[mcp_servers.{NAME}]" in text

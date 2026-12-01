@@ -188,7 +188,8 @@ def backfill_roots(con: sqlite3.Connection, found: list) -> int:
     """Name the root of every chat that has none yet (indexed before sessions.root existed, or restored
     from the archive) by the folder its source file sits in. Prefixes end in a separator, so ~/.claude
     never claims ~/.claude-work. Cursor transcripts of every build share ~/.cursor/projects, so they
-    are attributed to the first Cursor root here and corrected when the chat is next parsed."""
+    are attributed to the first Cursor root here and corrected when the chat is next parsed; so are
+    the chats of the agent host daemon's store, which is one folder for every build too."""
     if not con.execute("select 1 from sessions where root is null limit 1").fetchone():
         return 0
     prefixes: list[tuple[str, str]] = []
@@ -202,6 +203,9 @@ def backfill_roots(con: sqlite3.Connection, found: list) -> int:
             prefixes.append((base + "projects" + os.sep, r.name))
             if r.data:
                 prefixes.append((os.path.join(r.data, "globalStorage", "state.vscdb") + "#", r.name))
+            from .sources import cursor
+
+            prefixes += [(d + os.sep, r.name) for d in (cursor.HOST_SESSIONS, cursor.HOST_PROJECTS)]
     # Agents without roots (roots.OTHERS) key their chats by the agent's own name. A chat restored from the
     # archive has no root, and `recall dream` reads chats with none, so each is attributed by its folder.
     for key in roots.OTHERS:
