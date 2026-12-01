@@ -83,7 +83,7 @@ struct Overlap: Decodable {
     var id: String { key ?? repo + "/" + file }
 }
 
-let agentNames = ["claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "chatgpt": "ChatGPT", "claudeai": "claude.ai", "cowork": "Claude Cowork"]
+let agentNames = ["claude": "Claude Code", "codex": "Codex", "cursor": "Cursor (Grok Build)", "grok": "Grok Build", "chatgpt": "ChatGPT", "claudeai": "claude.ai", "cowork": "Claude Cowork"]
 
 func ago(_ s: Int) -> String {
     s < 60 ? "just now" : s < 3600 ? "\(s / 60)m ago" : s < 86400 ? "\(s / 3600)h ago" : "\(s / 86400)d ago"
