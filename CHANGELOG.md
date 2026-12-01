@@ -5,6 +5,31 @@ All notable changes to recall are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-01
+
+### Added
+
+- **Grok Build (the renamed Cursor).** From Cursor 3.32 the app keeps chats in an agent host
+  daemon's store, `~/.grok/agent-host-daemon`, and copies the chats you already had into it. recall
+  now reads that store beside the older `~/.cursor/projects` transcripts and `state.vscdb`, as the
+  same `cursor` agent with the same chat ids, shown as "Cursor (Grok Build)": a chat in both layouts
+  is indexed once, a chat made or carried on after the move is read from the daemon's store, and a
+  session another session started is marked its subagent. `recall install` writes what it did before
+  (the app still reads `~/.cursor`), never writes into the daemon's folder, and no longer adds its
+  server to `~/.grok/config.toml` when only the app, not the `grok` CLI, made `~/.grok`. `recall
+  doctor` shows the daemon's folder and counts an MCP approval in its list. The chat tables rebuild
+  once after the upgrade. Details in [docs/accounts.md](docs/accounts.md#cursor-and-grok-build).
+
+### Changed
+
+- **Shorter tool results.** An agent pays for every tool result again on each later turn, so two
+  results are smaller. `search_chats` answers in text only (Claude Code showed the model a JSON copy
+  a fifth larger instead) and has a shorter definition. `memory_search` returns each note as its id,
+  one rule line (the title and each rule without its reason) and its date, plus the project's name
+  when the note holds for that project only; `read_note` has the full note. On the agent evals
+  recall's own tokens per task fell about 9% on the personal question set and 19% on MemoryCode,
+  with accuracy unchanged within noise and no measurable change on SWE-ContextBench.
+
 ## [0.6.3] - 2026-11-17
 
 ### Added
@@ -944,7 +969,8 @@ First public release.
 - `recall setup`, a guided first run, and `recall model` to change the model later.
 - `recall eval search` and `recall eval memory` to measure search and extraction quality.
 
-[Unreleased]: https://github.com/alirng/recall/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/alirng/recall/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/alirng/recall/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/alirng/recall/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/alirng/recall/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/alirng/recall/compare/v0.6.0...v0.6.1
