@@ -30,7 +30,7 @@ from urllib.parse import unquote
 from ... import roots as harness
 from ..errors import Calls, ToolError, position, signature
 from ..transcript import Session, clean_assistant_text, clean_user_text
-from . import Incomplete, Item, append, iso_ts, open_ro, read_jsonl, text_blocks
+from . import Incomplete, Item, append, iso_ts, open_ro, read_jsonl, table_names, text_blocks
 
 CHAT_SCHEMA = "2026-12-01 the agent host daemon's sessions and transcripts are read, one copy per chat"
 
@@ -448,7 +448,9 @@ def load_host(folder: str, builds: list[tuple[str, str]] | None = None) -> Sessi
     con = open_ro(db)
     if con is None:
         raise sqlite3.OperationalError(f"cannot open {db}")
-    with contextlib.closing(con):
+    with contextlib.closing(con):  # closed before anything else is read: no lock outlives the query
+        if "cursorDiskKV" not in table_names(con):
+            return None  # a session the daemon has only begun to create; its file changes when it has
         rows = con.execute(_PROMPT).fetchall()
     # "#": a database-backed copy, like a composer's (archive.kind), which it reads the same as. A
     # transcript words the assistant's turns differently, so the two are never merged into one chat.
