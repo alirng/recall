@@ -5,6 +5,23 @@ All notable changes to recall are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-08
+
+### Fixed
+
+- **Dry runs write nothing, CI runs in parallel on Linux, and releases create GitHub Releases.**
+  `recall install --dry-run` and `recall autopilot --dry-run` no longer write `cache/rc-scans.json`,
+  and `roots.discover()` skips rewriting that cache on cache hits. CI now splits lint and smoke jobs
+  in parallel on `ubuntu-latest` with uv caching, blobless clones and PR concurrency cancellation,
+  moving the macOS smoke check to a nightly workflow so macOS runner starvation no longer fails
+  `main` or stalls PRs for 15 minutes. The Release workflow now creates the GitHub Release from
+  `CHANGELOG.md` (marked Latest) after publishing to PyPI.
+- **Invariant hardening and hot-path speedups:** make `forget.purge` atomic, hide `forgotten_chats`
+  across all chat read/search/tool-error/dream paths, fix `resolve_id` exact-match shadowing when
+  prefixes collide, block note frontmatter `id` path traversal and non-string/null fields, sanitize
+  non-finite embeddings and vectorfile edge cases, and speed up JIT vector scoring, `read_note`,
+  `refresh_notes`, `config.load`, `redact`, `vectorfile` top-K selection, and chat search.
+
 ## [0.6.4] - 2026-12-01
 
 ### Added
@@ -969,7 +986,8 @@ First public release.
 - `recall setup`, a guided first run, and `recall model` to change the model later.
 - `recall eval search` and `recall eval memory` to measure search and extraction quality.
 
-[Unreleased]: https://github.com/alirng/recall/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/alirng/recall/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/alirng/recall/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/alirng/recall/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/alirng/recall/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/alirng/recall/compare/v0.6.1...v0.6.2
