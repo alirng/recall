@@ -3,6 +3,7 @@
     python tools/changelog.py --check                               # validate every fragment
     python tools/changelog.py --preview                             # print the section a release would add
     python tools/changelog.py --release 0.5.0 --date 2026-10-20     # write it into CHANGELOG.md, delete the fragments
+    python tools/changelog.py --notes 0.5.0                         # print one release's notes from CHANGELOG.md
 
 A fragment's section comes from its name (upgrading, added, changed, fixed); its text is one bullet.
 """
@@ -45,7 +46,21 @@ def problems() -> list[str]:
 
 
 def bullet(text: str) -> str:
-    return textwrap.fill(" ".join(text.split()), WIDTH, initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False)
+    return textwrap.fill(
+        " ".join(text.split()), WIDTH, initial_indent="- ", subsequent_indent="  ", break_on_hyphens=False
+    )
+
+
+def notes(version: str) -> str:
+    """The body of one version's section in CHANGELOG.md (without its `## [X.Y.Z]` heading)."""
+    text = CHANGELOG.read_text(encoding="utf-8")
+    m = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|^\[[^\]]+\]: |\Z)", text, re.M | re.S)
+    if not m:
+        sys.exit(f"CHANGELOG.md has no section for {version}")
+    body = m.group(1).strip()
+    if not body:
+        sys.exit(f"CHANGELOG.md section for {version} is empty")
+    return body + "\n"
 
 
 def section_text(version: str, date: str) -> str:
@@ -87,9 +102,15 @@ def main() -> None:
     ap.add_argument("--preview", action="store_true")
     ap.add_argument("--release", metavar="X.Y.Z")
     ap.add_argument("--date", metavar="YYYY-MM-DD")
+    ap.add_argument("--notes", metavar="X.Y.Z")
     a = ap.parse_args()
-    if not (a.check or a.preview or a.release):
-        ap.error("give --check, --preview or --release")
+    if not (a.check or a.preview or a.release or a.notes):
+        ap.error("give --check, --preview, --release or --notes")
+    if a.notes:
+        if not re.fullmatch(r"\d+\.\d+\.\d+", a.notes):
+            ap.error("--notes needs X.Y.Z")
+        print(notes(a.notes), end="")
+        return
     bad = problems()
     if bad:
         sys.exit("\n".join(bad))

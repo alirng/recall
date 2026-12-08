@@ -88,7 +88,7 @@ def _roots(
     from .. import config
     from .. import roots as harness
 
-    found = harness.discover() if roots is None else roots
+    found = harness.discover(write_cache=not dry_run) if roots is None else roots
     cfg = config.load()
     report = []
     for agent, label in harness.LABELS.items():

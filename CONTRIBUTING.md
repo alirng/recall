@@ -27,9 +27,12 @@ After you change dependencies, run the same command with `--force`.
 ## Before you open a PR
 
 ```bash
-uvx ruff@0.16.10 format src && uvx ruff@0.16.10 check src
+uvx ruff@0.16.10 format src docs/benchmarks tools && uvx ruff@0.16.10 check src docs/benchmarks tools
 python tools/changelog.py --check
 ```
+
+To run those checks automatically before every push, link the pre-push hook once:
+`ln -sf ../../tools/pre-push .git/hooks/pre-push`.
 
 Add a changelog fragment, `changes/<topic>.<section>.md`, and leave CHANGELOG.md alone (see
 `changes/README.md`); CI fails a PR that edits CHANGELOG.md unless its branch is named `release-*`.
@@ -251,6 +254,6 @@ Code plugin package.
    (it writes the section into CHANGELOG.md and deletes the fragments), and bump
    `version` in pyproject.toml and `__version__` in src/recall/__init__.py.
 2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The Release workflow builds the package and publishes it to PyPI through trusted
-   publishing. The one-time PyPI setup is described at the top of
-   `.github/workflows/release.yml`.
+3. The Release workflow builds the package, publishes it to PyPI through trusted
+   publishing, and creates the matching GitHub Release from `CHANGELOG.md` (marked Latest).
+   The one-time PyPI setup is described at the top of `.github/workflows/release.yml`.

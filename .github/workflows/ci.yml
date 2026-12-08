@@ -1,15 +1,15 @@
 # Continuous integration for recall.
 #
-# What it checks:
-#   - Style: ruff format and ruff lint over src/ and docs/benchmarks/.
-#   - Changelog: fragments in changes/ are valid, and a PR edits CHANGELOG.md only on a release-* branch.
-#   - Benchmark results: docs/benchmarks/results.jsonl matches its schema and registry, holds nothing
-#     private, every chart resolves, figures.json is current, and a PR edits or removes no row.
-#   - Packaging: the sdist and wheel build, and the wheel installs into a fresh venv.
-#   - Smoke test, run from outside the checkout so only the installed wheel is tested:
-#     every module imports, both memory prompts load, and the core commands
-#     (index, stats, search, memory, projects, rules, usage, context, status and its edit
-#     hook) succeed with no agent history, using fresh RECALL_HOME and RECALL_MEMORY folders.
+# What it checks (in parallel on ubuntu-latest so every run finishes in ~20s):
+#   - lint: ruff format and ruff lint over src/, docs/benchmarks/ and tools/; changelog fragments;
+#     CHANGELOG.md edited only on release-* branches; benchmark results store integrity.
+#   - smoke (Python 3.11 and 3.13): build sdist and wheel, install the wheel into a fresh venv,
+#     and run the end-to-end smoke test from outside the checkout (imports, prompts, core commands
+#     and agent hooks with empty RECALL_HOME and RECALL_MEMORY).
+#
+# macOS smoke checks run on a nightly schedule in macos.yml rather than blocking every PR and push
+# to main, because GitHub's hosted macOS arm64 runners frequently queue for 10-15+ minutes and
+# fail to acquire a machine.
 #
 # Why there are no unit tests: the project deliberately has none. The smoke test
 # drives the real `recall` entry point end to end, which catches the regressions
@@ -22,55 +22,74 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
 jobs:
-  check:
-    name: ${{ matrix.os }}, Python ${{ matrix.python-version }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        python-version: ["3.11", "3.13"]
+  lint:
+    name: Lint & checks
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
+          filter: blob:none
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
       - name: Format
-        run: uvx ruff@0.16.10 format --check src docs/benchmarks
+        run: uvx ruff@0.16.10 format --check src docs/benchmarks tools
 
       - name: Lint
-        run: uvx ruff@0.16.10 check src docs/benchmarks
+        run: uvx ruff@0.16.10 check src docs/benchmarks tools
 
       - name: Changelog fragments
         run: python3 tools/changelog.py --check
 
       - name: Benchmark results store
-        if: matrix.os == 'ubuntu-latest'
         run: |
           # Rows are compared with the commit before this one: a pull request's merge ref has the
           # base it was merged onto as its first parent, and a push to main (squash merges) the
           # previous main. Not the current tip of main, which may have gained rows since.
-          git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
           uv run --no-project --with "jsonschema>=4.20" python docs/benchmarks/store.py check --base "$GITHUB_SHA^1"
 
       - name: CHANGELOG.md is edited by releases only
-        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        if: github.event_name == 'pull_request'
         env:
           BRANCH: ${{ github.head_ref }}
           BASE: ${{ github.base_ref }}
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE"
+          git fetch --no-tags --filter=blob:none --depth=1 origin "$BASE"
           if [[ "$BRANCH" != release-* ]] && git diff --name-only "origin/$BASE" HEAD | grep -qx CHANGELOG.md; then
             echo "::error::Add a changes/<topic>.<section>.md fragment instead of editing CHANGELOG.md (see changes/README.md)."
             exit 1
           fi
+
+  smoke:
+    name: ubuntu-latest, Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
 
       - name: Build
         run: uv build --out-dir "$RUNNER_TEMP/dist"

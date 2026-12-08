@@ -1,0 +1,93 @@
+# Nightly macOS smoke test for recall.
+#
+# Kept out of ci.yml so GitHub's macOS arm64 runner capacity constraints do not block pull
+# requests or mark main red after 15-minute runner acquisition timeouts.
+
+name: macOS Smoke
+
+on:
+  schedule:
+    - cron: "17 4 * * *" # daily at 04:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: macos-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: macos-latest, Python 3.13
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          filter: blob:none
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Build
+        run: uv build --out-dir "$RUNNER_TEMP/dist"
+
+      - name: Install wheel into a fresh venv
+        run: |
+          uv venv "$RUNNER_TEMP/venv" --python 3.13
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP"/dist/*.whl
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP"
+          export RECALL_HOME="$(mktemp -d)" RECALL_MEMORY="$(mktemp -d)"
+
+          recall --version
+          recall --help
+
+          python - <<'EOF'
+          import importlib
+          import pkgutil
+
+          import recall
+
+          def fail(name):
+              raise RuntimeError(f"failed to import {name}")
+
+          for m in pkgutil.walk_packages(recall.__path__, "recall.", onerror=fail):
+              if m.name != "recall.__main__":
+                  importlib.import_module(m.name)
+          EOF
+
+          python -c "from recall.memory import prompts; prompts.load('extract'); prompts.load('consolidate')"
+
+          recall index
+          recall stats
+          recall search anything
+          recall memory
+          recall memory link
+          recall projects
+          recall projects suggest
+          recall rules . || true  # the runner's temp folder is not a repo
+          recall usage
+          recall context --cwd "$GITHUB_WORKSPACE" --agent codex
+          recall status
+          recall status --json > /dev/null
+          readme="$GITHUB_WORKSPACE/README.md"
+          echo "{\"session_id\":\"ci\",\"tool_input\":{\"file_path\":\"$readme\"}}" | recall hook --agent claude
+          echo "{\"session_id\":\"ci\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"$GITHUB_WORKSPACE\"}" | recall hook --agent codex
+          echo "{\"session_id\":\"ci\",\"tool_input\":{\"file_path\":\"$readme\"}}" | recall status --hook --agent claude  # the old entry
+          echo '{"session_id":"ci","hook_event_name":"UserPromptSubmit"}' | recall hook --agent claude
+          echo '{"session_id":"ci","hook_event_name":"Stop"}' | recall hook --agent claude
+          echo '{"session_id":"ci","hook_event_name":"UserPromptSubmit","prompt":"hi"}' | recall hook --agent codex
+          echo '{"session_id":"ci","hook_event_name":"Stop","stop_hook_active":false}' | recall hook --agent codex
+          echo '{"conversation_id":"ci","hook_event_name":"stop","status":"completed","loop_count":0}' \
+            | recall hook --agent cursor
+          echo "{\"conversation_id\":\"ci\",\"hook_event_name\":\"preToolUse\",\"tool_input\":{\"file_path\":\"$readme\"}}" \
+            | recall hook --agent cursor | grep -q '"permission": "allow"'

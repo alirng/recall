@@ -355,7 +355,7 @@ def _run(trigger: str, dry_run: bool, log) -> list[dict]:
         cmd = agents._recall_bin()
     except SystemExit:
         cmd = None
-    found = roots.discover()
+    found = roots.discover(write_cache=not dry_run)
     for r in found:
         entry = known.get(r.name)
         hint = roots.account(r) if r.exists else None
