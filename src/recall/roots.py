@@ -158,7 +158,7 @@ def mined(cfg: dict | None = None) -> list[str]:
     return out
 
 
-def discover() -> list[Root]:
+def discover(write_cache: bool = True) -> list[Root]:
     """Every root, defaults first. Cheap: a few stats, the rc files and two directory listings.
 
     A folder reached by more than one route (the default also named by CLAUDE_CONFIG_DIR) is one
@@ -183,7 +183,7 @@ def discover() -> list[Root]:
         folder = _expand(env) if env else None
         if folder and usable(folder):
             add(agent, folder, "env", by_env=True)
-    for agent, path, via in _declared():
+    for agent, path, via in _declared(write_cache=write_cache):
         add(agent, path, via, by_env=True)
     for agent in ("claude", "codex"):
         for path in sorted(
@@ -299,7 +299,7 @@ def _expand(value: str) -> str | None:
     return value.rstrip("/") or None
 
 
-def _declared() -> list[tuple[str, str, str]]:
+def _declared(write_cache: bool = True) -> list[tuple[str, str, str]]:
     """(agent, folder, via) for each CLAUDE_CONFIG_DIR or CODEX_HOME the shell rc files set: an
     `export`, an assignment that starts a statement, or one inside an alias. Text that only mentions
     the variable (an echo, a comment, a later word of a command) sets nothing and is skipped, as is a
@@ -307,12 +307,14 @@ def _declared() -> list[tuple[str, str, str]]:
     out, seen_files = [], set()
     queue = [os.path.join(home(), rc) for rc in RC_FILES]
     cache = _scans_load()
+    dirty = False
     while queue and len(seen_files) < 24:
         path = queue.pop(0)
         if path in seen_files:
             continue
         seen_files.add(path)
-        scan = _scan(path, cache)
+        scan, missed = _scan(path, cache)
+        dirty = dirty or missed
         for raw in scan["sources"]:
             target = _expand(raw)
             if target and target.startswith(home() + os.sep):
@@ -321,7 +323,8 @@ def _declared() -> list[tuple[str, str, str]]:
             folder = _expand(raw)
             if folder and usable(folder):
                 out.append((_VAR_AGENT[var], folder, f"shell: {via} in {os.path.basename(path)}"))
-    _scans_save(cache)
+    if write_cache and dirty:
+        _scans_save(cache)
     return out
 
 
@@ -350,33 +353,33 @@ def _scans_save(cache: dict) -> None:
         pass
 
 
-def _scan(path: str, cache: dict) -> dict:
+def _scan(path: str, cache: dict) -> tuple[dict, bool]:
     """What one rc file holds that matters: {"sources": files it sources (raw), "assigned": (variable,
     raw value, via) for each variable set}, from the cache when the file is unchanged."""
     try:
         st = os.stat(path)
     except OSError:
-        return {"sources": [], "assigned": []}
+        return {"sources": [], "assigned": []}, False
     stamp = [st.st_mtime_ns, st.st_size]
     if (hit := cache.get(path)) and hit.get("stamp") == stamp:
-        return hit
+        return hit, False
     scan = {"stamp": stamp, "sources": [], "assigned": []}
     cache[path] = scan
     if st.st_size > MAX_RC_BYTES:
-        return scan
+        return scan, True
     try:
         with open(path, encoding="utf-8", errors="ignore") as f:
             lines = f.read().splitlines()
     except OSError:
         scan["stamp"] = None  # unreadable: look again next time
-        return scan
+        return scan, False
     fish = path.endswith("config.fish")
     for words in _statements(lines):
         if words[0] in _SOURCE_HEADS and len(words) > 1:
             scan["sources"].append(words[1])
             continue
         scan["assigned"].extend(_assigned(words, fish))
-    return scan
+    return scan, True
 
 
 def _continued(lines: list[str]) -> list[str]:

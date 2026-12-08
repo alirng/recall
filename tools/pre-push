@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fast local pre-push check matching CI's lint job (<2s).
+# Install once: ln -sf ../../tools/pre-push .git/hooks/pre-push
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+uvx ruff@0.16.10 format --check src docs/benchmarks tools
+uvx ruff@0.16.10 check src docs/benchmarks tools
+python3 tools/changelog.py --check

@@ -734,7 +734,7 @@ def cmd_install(a) -> None:
 
     parts = tuple(a.only.split(",")) if a.only else agents.COMPONENTS
     dry_run = getattr(a, "dry_run", False)
-    found = roots.discover()
+    found = roots.discover(write_cache=not dry_run)
     if a.cmd == "uninstall":
         found = found + autopilot.recorded_roots(found)  # a root that is no longer found may still hold recall
     chosen = None
