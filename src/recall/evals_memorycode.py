@@ -314,15 +314,7 @@ def _who(speaker: str, x: History) -> str:
 
 
 def index(sessions: list[Session], path: str, embedder=None, cache=None):
-    con = store.connect(path)
-    for s in sessions:
-        store.upsert(con, s)
-    con.commit()
-    if embedder is not None:
-        from . import embeddings
-
-        embeddings.index_messages(con, embedder, cache=cache)
-    return con
+    return h.index_sessions(sessions, path, embedder, cache)
 
 
 # --- the command --------------------------------------------------------------------------

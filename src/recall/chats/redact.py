@@ -459,10 +459,52 @@ def _version() -> str:
 
 VERSION = _version()
 
+# Precompute a deduplicated word -> rule-bitmask table, grouped by common delimiter guards
+# so clean messages skip most substring scans and already-matched rules are never re-tested.
+_BIT_RULES: tuple[tuple[int, tuple[str, re.Pattern, object]], ...] = tuple(
+    (1 << idx, rule) for idx, rule in enumerate(RULES)
+)
+_word_bits: dict[str, int] = {}
+for _idx, (_name, _, _) in enumerate(RULES):
+    for _w in _NEEDS[_name]:
+        _word_bits[_w] = _word_bits.get(_w, 0) | (1 << _idx)
+# Partition trigger words by cheap 1-char guards ("_", "-", ":") so absent delimiters skip whole groups.
+_GATED_WORDS: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = tuple(
+    (
+        ch,
+        tuple(
+            sorted(
+                (
+                    (w, m)
+                    for w, m in _word_bits.items()
+                    if ch in w and (ch == "_" or "_" not in w) and (ch != ":" or "-" not in w)
+                ),
+                key=lambda x: -x[1].bit_count(),
+            )
+        ),
+    )
+    for ch in ("_", "-", ":")
+)
+_GATED_SET = {w for _, group in _GATED_WORDS for w, _ in group}
+_PLAIN_WORDS: tuple[tuple[str, int], ...] = tuple(
+    sorted(((w, m) for w, m in _word_bits.items() if w not in _GATED_SET), key=lambda x: -x[1].bit_count())
+)
+
 
 def _rules(text: str):
     low = text.lower()
-    return [(n, p, r) for n, p, r in RULES if any(w in low for w in _NEEDS[n])]
+    hit = 0
+    for w, mask in _PLAIN_WORDS:
+        if (hit & mask) != mask and w in low:
+            hit |= mask
+    for ch, group in _GATED_WORDS:
+        if ch in low:
+            for w, mask in group:
+                if (hit & mask) != mask and w in low:
+                    hit |= mask
+    if not hit:
+        return []
+    return [rule for bit, rule in _BIT_RULES if hit & bit]
 
 
 def redact(text: str) -> str:

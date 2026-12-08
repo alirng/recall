@@ -319,15 +319,7 @@ def run_search(
 
 
 def _index(sessions: list[Session], embedder=None, cache=None, path: str = ":memory:"):
-    con = store.connect(path)
-    for s in sessions:
-        store.upsert(con, s)
-    con.commit()
-    if embedder is not None:
-        from . import embeddings
-
-        embeddings.index_messages(con, embedder, cache=cache)
-    return con
+    return h.index_sessions(sessions, path, embedder, cache)
 
 
 # --- agent retrieval (M2 proxy, M3) ---------------------------------------------------

@@ -70,6 +70,7 @@ create table if not exists sessions (
   origin text, fingerprint text, project_key text, project_name text, root text
 );
 create index if not exists sessions_project on sessions(project_key, updated_at);
+create index if not exists sessions_origin_updated on sessions(origin, updated_at desc);
 create table if not exists messages (
   id integer primary key, session_id text, seq int, role text, ts real, text text
 );
@@ -126,6 +127,11 @@ def connect(path: str = paths.DB) -> sqlite3.Connection:
     con = sqlite3.connect(path, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("pragma journal_mode=wal")
+    con.execute("pragma synchronous=normal")
+    con.execute("pragma temp_store=memory")
+    con.execute("pragma cache_size=-16000")
+    if path != ":memory:":
+        con.execute("pragma mmap_size=268435456")
     con.execute("create table if not exists meta (k text primary key, v text)")
     durable = path != ":memory:"
     if durable:
@@ -501,8 +507,19 @@ def fts_query(text: str, mode: str) -> str | None:
     return (" OR " if mode == "or" else " ").join(f'"{w}"' for w in words)
 
 
+def not_forgotten(con, col: str = "s.id") -> str:
+    """SQL predicate hiding any chat on forgotten_chats (e.g. brought back by an older release
+    before forget.sweep runs). Empty string when forgotten_chats is absent or empty, so the
+    common case adds zero query cost."""
+    if not archive.enabled(con):
+        return ""
+    if not con.execute("select 1 from forgotten_chats limit 1").fetchone():
+        return ""
+    return f" and not exists (select 1 from forgotten_chats f where f.id = {col})"
+
+
 def _filters(con, agent, project, since, alias="s", *, until=None, exclude=None, where=None):
-    sql, args = "", []
+    sql, args = not_forgotten(con, f"{alias}.id"), []
     if agent:
         sql += f" and {alias}.agent = ?"
         args.append(agent.lower())
@@ -618,14 +635,26 @@ def search(
         vector = embeddings.query_vector(query)
     fsql, fargs = _filters(con, agent, project, since, until=until, exclude=exclude, where=where)
     msql, margs = _message_window(since, until)
-    rows = con.execute(
-        f"""select m.id mid, m.session_id sid, m.seq seq, bm25(messages_fts) score
-            from messages_fts join messages m on m.id = messages_fts.rowid
-            join sessions s on s.id = m.session_id
-            where messages_fts match ? {fsql} {msql}
-            order by score limit ?""",
-        [q, *fargs, *margs, POOL],
-    ).fetchall()
+    if not fsql and not msql:
+        # Unfiltered fast path: pull the top POOL FTS hits before touching messages/sessions.
+        rows = con.execute(
+            """select m.id mid, m.session_id sid, m.seq seq, f.score score
+               from (select rowid, bm25(messages_fts) score from messages_fts
+                     where messages_fts match ? order by score limit ?) f
+               join messages m on m.id = f.rowid
+               join sessions s on s.id = m.session_id
+               order by f.score""",
+            [q, POOL],
+        ).fetchall()
+    else:
+        rows = con.execute(
+            f"""select m.id mid, m.session_id sid, m.seq seq, bm25(messages_fts) score
+                from messages_fts join messages m on m.id = messages_fts.rowid
+                join sessions s on s.id = m.session_id
+                where messages_fts match ? {fsql} {msql}
+                order by score limit ?""",
+            [q, *fargs, *margs, POOL],
+        ).fetchall()
     hits: dict[str, list] = {}
     for r in rows:  # best first, so each chat's list is in rank order
         hits.setdefault(r["sid"], []).append(r)
@@ -647,15 +676,30 @@ def search(
     every = fts_query(query, "and")
     by_all = []
     if every and every != q and WEIGHTS["all"]:
-        for r in con.execute(
-            f"""select m.session_id sid from messages_fts join messages m on m.id = messages_fts.rowid
-                join sessions s on s.id = m.session_id
-                where messages_fts match ? {fsql} {msql}
-                order by bm25(messages_fts) limit ?""",
-            [every, *fargs, *margs, POOL],
-        ):
-            if r["sid"] not in by_all:
-                by_all.append(r["sid"])
+        seen_all: set[str] = set()
+        if not fsql and not msql:
+            cur_all = con.execute(
+                """select m.session_id sid
+                   from (select rowid, bm25(messages_fts) score from messages_fts
+                         where messages_fts match ? order by score limit ?) f
+                   join messages m on m.id = f.rowid
+                   join sessions s on s.id = m.session_id
+                   order by f.score""",
+                [every, POOL],
+            )
+        else:
+            cur_all = con.execute(
+                f"""select m.session_id sid from messages_fts join messages m on m.id = messages_fts.rowid
+                    join sessions s on s.id = m.session_id
+                    where messages_fts match ? {fsql} {msql}
+                    order by bm25(messages_fts) limit ?""",
+                [every, *fargs, *margs, POOL],
+            )
+        for r in cur_all:
+            sid = r["sid"]
+            if sid not in seen_all:
+                seen_all.add(sid)
+                by_all.append(sid)
     by_dense = []
     if vector is not None and vector is not False and WEIGHTS["dense"]:
         from .. import embeddings
@@ -727,34 +771,46 @@ def _copies_of(con, ids: list[str]) -> dict[str, str]:
     """Each chat among ids that copies an earlier one in the list (a better-ranked chat), mapped to it."""
     if len(ids) < 2:
         return {}
+    import math
+
     info = {
         r["id"]: r
         for r in con.execute(
             f"select id, agent, fingerprint from sessions where fingerprint is not null"
-            f" and origin is not 'subagent' and origin is not 'headless' and id in ({','.join('?' * len(ids))})",
-            ids,
+            f" and n_messages >= ? and origin is not 'subagent' and origin is not 'headless'"
+            f" and id in ({','.join('?' * len(ids))})",
+            [FORK_SHARED, *ids],
         )
     }
     by_fp: dict[tuple, list[str]] = {}
     for cid in ids:
         if cid in info:
             by_fp.setdefault((info[cid]["agent"], info[cid]["fingerprint"]), []).append(cid)
+    groups = [g for g in by_fp.values() if len(g) >= 2]
+    if not groups:
+        return {}
+    # Load all candidate fork groups in one SQL round-trip instead of one query per chat.
+    want = [cid for g in groups for cid in g]
+    by_chat: dict[str, list[tuple[str, str]]] = {cid: [] for cid in want}
+    for sid, role, text in con.execute(
+        f"select session_id, role, text from messages where session_id in ({','.join('?' * len(want))})"
+        " order by session_id, seq",
+        want,
+    ):
+        by_chat[sid].append((role, text))
     folded: dict[str, str] = {}
-    for group in by_fp.values():
-        if len(group) < 2:
-            continue
-        heads: dict[str, list] = {}
+    for group in groups:
+        heads: dict[str, list[tuple[str, str]]] = {}
         for cid in group:
-            mine = [
-                (m["role"], m["text"])
-                for m in con.execute("select role, text from messages where session_id = ? order by seq", (cid,))
-            ]
+            mine = by_chat[cid]
             for rep, theirs in heads.items():
-                shared = 0
-                while shared < min(len(mine), len(theirs)) and mine[shared] == theirs[shared]:
-                    shared += 1
                 short = min(len(mine), len(theirs))
-                if shared >= FORK_SHARED and short - shared <= max(2, FORK_SLACK * short):
+                if short < FORK_SHARED:
+                    continue
+                # short - shared <= max(2, FORK_SLACK * short)  <=>  shared >= need
+                need = max(FORK_SHARED, math.ceil(short - max(2.0, FORK_SLACK * short)))
+                # Check the boundary message first to reject divergent forks in O(1).
+                if mine[need - 1] == theirs[need - 1] and mine[: need - 1] == theirs[: need - 1]:
                     folded[cid] = rep
                     break
             else:
@@ -846,14 +902,29 @@ def recent(con, agent=None, project=None, since=None, limit=15, until=None) -> l
 
 
 def resolve_id(con, chat_id: str) -> str | None:
-    prefix = chat_id.split(":", 1)[-1].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    rows = con.execute(
-        "select id from sessions where id = ? or native_id = ? or native_id like ? escape '\\' limit 2",
-        (chat_id, chat_id, prefix),
-    ).fetchall()
-    exact = [r["id"] for r in rows if r["id"] == chat_id or r["id"].endswith(":" + chat_id)]
-    if exact:
-        return exact[0]
+    live = not_forgotten(con, "id")
+    # Check exact id first (PK lookup), then exact native_id, then unambiguous prefix:
+    # avoids prefix rows filling LIMIT 2 and hiding an exact match.
+    row = con.execute(f"select id from sessions where id = ?{live}", (chat_id,)).fetchone()
+    if row:
+        return row["id"]
+    rows = con.execute(f"select id from sessions where native_id = ?{live} limit 2", (chat_id,)).fetchall()
+    if len(rows) == 1:
+        return rows[0]["id"]
+    if len(rows) > 1:
+        return None
+    agent, sep, native = chat_id.partition(":")
+    prefix = (native if sep else chat_id).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    if sep:
+        rows = con.execute(
+            f"select id from sessions where agent = ? and native_id like ? escape '\\'{live} limit 2",
+            (agent, prefix),
+        ).fetchall()
+    else:
+        rows = con.execute(
+            f"select id from sessions where native_id like ? escape '\\'{live} limit 2",
+            (prefix,),
+        ).fetchall()
     return rows[0]["id"] if len(rows) == 1 else None  # ambiguous prefixes resolve to nothing
 
 
@@ -862,6 +933,8 @@ def read(con, chat_id: str, query=None, offset=None, limit=30, max_chars=2000) -
     if not sid:
         return None
     s = con.execute("select * from sessions where id=?", (sid,)).fetchone()
+    if not s:
+        return None
     if offset is None and query and (q := fts_query(query, "or")):
         row = con.execute(
             """select m.seq from messages_fts join messages m on m.id = messages_fts.rowid
@@ -915,10 +988,11 @@ def tool_errors(con, text: str, limit: int = 5, exclude: list[str] | None = None
     if not q:
         return []
     skip = f"and e.session_id not in ({','.join('?' * len(exclude))})" if exclude else ""
+    live = not_forgotten(con, "e.session_id")
     rows = con.execute(
         f"""select e.session_id, e.seq, e.ts, e.tool, e.command_head, e.signature, e.resolved_seq, e.next_reply
             from tool_errors_fts join tool_errors e on e.id = tool_errors_fts.rowid
-            where tool_errors_fts match ? {skip} order by bm25(tool_errors_fts) limit ?""",
+            where tool_errors_fts match ? {skip}{live} order by bm25(tool_errors_fts) limit ?""",
         [q, *(exclude or []), limit],
     )
     return [

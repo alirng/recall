@@ -28,6 +28,7 @@ from ... import roots
 from ..errors import Calls, position, signature
 from ..transcript import Message, Session, clean_assistant_text, clean_user_text
 from . import Item, append, iso_ts, read_jsonl, text_blocks
+from . import read_json as _json
 
 CHAT_SCHEMA = "2026-11-03 new source: Grok Build"
 
@@ -66,15 +67,6 @@ def items():
             except OSError:
                 stats.append("")
         yield Item(_transcript(folder), "|".join(stats), lambda p=folder: load(p))
-
-
-def _json(path: str) -> dict:
-    try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    return d if isinstance(d, dict) else {}
 
 
 def _folder(session: str, summary: dict) -> str | None:

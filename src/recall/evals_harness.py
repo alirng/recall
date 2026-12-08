@@ -482,6 +482,21 @@ def _results_page(meta: dict, summary: dict, rows: list[dict], columns, n_test: 
     return _page(f"{meta['eval']} {meta['split']}", "".join(out))
 
 
+def index_sessions(sessions: list, path: str = ":memory:", embedder=None, cache=None):
+    """Build a chat index from synthetic benchmark sessions, optionally embedding their messages."""
+    from .chats import store
+
+    con = store.connect(path)
+    for s in sessions:
+        store.upsert(con, s)
+    con.commit()
+    if embedder is not None:
+        from . import embeddings
+
+        embeddings.index_messages(con, embedder, cache=cache)
+    return con
+
+
 def _transcript_page(title: str, t: dict) -> str:
     """A case's transcript as a page: the case, its result, any conversation as steps, then
     every other part of the transcript as JSON or text."""

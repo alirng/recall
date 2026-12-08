@@ -298,6 +298,7 @@ def search(con, query: str, project: str | None = None, limit: int = 10) -> list
         return []
     sql = "select n.* from notes_fts f join notes n on n.id = f.id where notes_fts match ?"
     args: list = [q]
+    keys: list[str] = []
     if project:
         from .. import projects
 
@@ -315,7 +316,7 @@ def search(con, query: str, project: str | None = None, limit: int = 10) -> list
             args += [f"%{project}%", f"%{project}%"]
     sql += " order by bm25(notes_fts, 0, 5.0, 1.0, 2.0) limit ?"
     rows = con.execute(sql, [*args, limit * 3]).fetchall()
-    rows = _with_meaning(con, query, rows, project, limit)
+    rows = _with_meaning(con, query, rows, project, limit, keys)
     return [
         {
             "note_id": r["id"],
@@ -344,7 +345,7 @@ def rule_line(title: str, body: str, cap: int = RULE_LINE_CHARS) -> str:
     return line if len(line) <= cap else line[: cap - 1].rstrip() + "…"
 
 
-def _with_meaning(con, query: str, rows: list, project: str | None, limit: int) -> list:
+def _with_meaning(con, query: str, rows: list, project: str | None, limit: int, keys: list[str] | None = None) -> list:
     """Fuse keyword matches with notes close in meaning when embeddings are on (RRF, k=60). The
     notes' words come from the index, which holds the active notes in the order they were read,
     rather than from a second read of every file."""
@@ -355,8 +356,16 @@ def _with_meaning(con, query: str, rows: list, project: str | None, limit: int) 
     sql, args = "select id, title, body from notes", []
     if project:
         found = [r["id"] for r in rows]
-        sql += f" where project_name like ? or project like ? or id in ({','.join('?' * len(found))})"
-        args = [f"%{project}%", f"%{project}%", *found]
+        if keys:
+            clauses = [f"project in ({','.join('?' * len(keys))})"]
+            args = list(keys)
+        else:
+            clauses = ["project_name like ?", "project like ?"]
+            args = [f"%{project}%", f"%{project}%"]
+        if found:
+            clauses.append(f"id in ({','.join('?' * len(found))})")
+            args += found
+        sql += " where " + " or ".join(clauses)
     texts = {r["id"]: f"{r['title']}\n{r['body']}" for r in con.execute(f"{sql} order by rowid", args)}
     meaning = embeddings.note_ranking(con, texts, query)[: limit * 3]
     scores: dict[str, float] = {}
@@ -372,11 +381,79 @@ def _with_meaning(con, query: str, rows: list, project: str | None, limit: int) 
     return [by_id[i] for i in top if i in by_id]
 
 
+_RAW_LINK = re.compile(rb"\[\[([^\]|#\n]+)")
+_LINK_CACHE: dict[str, tuple[int, int, int, int, frozenset[str]]] = {}
+_NOTE_CACHE: dict[str, tuple[int, int, int, int, Note]] = {}
+
+
+def _raw_links(path: str, st: os.stat_result, now_ns: int) -> frozenset[str]:
+    """Raw [[target]] note ids mentioned in a note file, stat-cached with a 1s racy guard."""
+    sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    cached = _LINK_CACHE.get(path)
+    if cached is not None and cached[:4] == sig and now_ns - st.st_mtime_ns >= 1_000_000_000:
+        return cached[4]
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        _LINK_CACHE.pop(path, None)
+        return frozenset()
+    found = frozenset(m.decode("utf-8", "ignore").strip() for m in _RAW_LINK.findall(data))
+    if now_ns - st.st_mtime_ns >= 1_000_000_000:
+        if len(_LINK_CACHE) > 10_000:
+            _LINK_CACHE.clear()
+        _LINK_CACHE[path] = (*sig, found)
+    return found
+
+
+def _read_cached(path: str, st: os.stat_result, now_ns: int) -> Note | None:
+    sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    cached = _NOTE_CACHE.get(path)
+    if cached is not None and cached[:4] == sig and now_ns - st.st_mtime_ns >= 1_000_000_000:
+        return cached[4]
+    note = read_note_file(path)
+    if note is not None and now_ns - st.st_mtime_ns >= 1_000_000_000:
+        if len(_NOTE_CACHE) > 2_000:
+            _NOTE_CACHE.clear()
+        _NOTE_CACHE[path] = (*sig, note)
+    return note
+
+
 def read_note(note_id: str) -> dict | None:
-    notes = NoteStore().load(include_archived=True)
-    n = notes.get(note_id) or next((v for k, v in notes.items() if k.startswith(note_id)), None)
-    if not n:
+    import time
+
+    from .. import paths
+    from .notes import _walk_md
+
+    root = paths.MEMORY
+    if not os.path.isdir(root):
         return None
+    now_ns = time.time_ns()
+    entries = list(_walk_md(root, True))
+    by_stem = {stem: (p, st) for p, stem, st in entries}
+    hit = by_stem.get(note_id) or next((v for k, v in by_stem.items() if k.startswith(note_id)), None)
+    n = _read_cached(hit[0], hit[1], now_ns) if hit else None
+    if n is None or not (n.id == note_id or n.id.startswith(note_id)):
+        notes = NoteStore(root).load(include_archived=True)
+        n = notes.get(note_id) or next((v for k, v in notes.items() if k.startswith(note_id)), None)
+        if not n:
+            return None
+        pool = notes
+    else:
+        # Fast path: only parse the target note, its forward links, and files mentioning [[<id>.
+        pool: dict[str, Note] = {n.id: n}
+        want_ids = set(n.related) | set(links._HAND_LINK.findall(n.body)) | set(n.supersedes)
+        if n.superseded_by:
+            want_ids.add(n.superseded_by)
+        for tid in want_ids:
+            if tid not in pool and (t := by_stem.get(tid)) and (other := _read_cached(t[0], t[1], now_ns)):
+                pool[other.id] = other
+        archive_prefix = os.path.join(root, "archive") + os.sep
+        for p, _, st in entries:
+            if p == n.path or p.startswith(archive_prefix):
+                continue
+            if n.id in _raw_links(p, st, now_ns) and (other := _read_cached(p, st, now_ns)):
+                pool[other.id] = other
     return {
         "note_id": n.id,
         "type": n.type,
@@ -392,8 +469,8 @@ def read_note(note_id: str) -> dict | None:
         "supersedes": n.supersedes,
         "superseded_by": n.superseded_by,
         "related": [
-            {"note_id": r["note_id"], "title": notes[r["note_id"]].title, "reason": r["reason"]}
-            for r in links.neighbours(n, notes)
+            {"note_id": r["note_id"], "title": pool[r["note_id"]].title, "reason": r["reason"]}
+            for r in links.neighbours(n, pool)
         ],
         "path": n.path,
     }

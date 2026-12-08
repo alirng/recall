@@ -44,32 +44,63 @@ DEFAULTS = {
 }
 
 
+_CACHE: tuple[str, tuple[int, int, int, int] | None, dict, bool] | None = None
+
+
 def load() -> dict:
     return load_checked()[0]
+
+
+def _copy(value):
+    if isinstance(value, dict):
+        return {k: _copy(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_copy(v) for v in value]
+    return value
+
+
+def _merged(stored: dict) -> dict:
+    return {
+        k: (
+            {**_copy(v), **(_copy(t) if isinstance(t := stored.get(k, {}), dict) else {})}
+            if isinstance(v, dict)
+            else _copy(stored.get(k, v))
+        )
+        for k, v in DEFAULTS.items()
+    }
 
 
 def load_checked() -> tuple[dict, bool]:
     """load(), and whether config.toml could be read. A missing file reads as empty (True); one
     that exists but cannot be read or parsed gives the defaults and False, so a caller whose
     output depends on a setting can tell "not set" from "could not read"."""
+    global _CACHE
+    import time
+
+    path = paths.CONFIG
+    try:
+        st = os.stat(path)
+        sig: tuple[int, int, int, int] | None = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+        fresh = time.time_ns() - st.st_mtime_ns >= 1_000_000_000
+    except FileNotFoundError:
+        sig, fresh = None, True
+    except OSError:
+        sig, fresh = None, False
+    if fresh and _CACHE is not None and _CACHE[0] == path and _CACHE[1] == sig:
+        return _merged(_CACHE[2]), _CACHE[3]
     readable = True
     try:
-        with open(paths.CONFIG, "rb") as f:
+        with open(path, "rb") as f:
             stored = tomllib.load(f)
     except FileNotFoundError:
         stored = {}
     except (OSError, tomllib.TOMLDecodeError):
         stored, readable = {}, False
+    if fresh:
+        _CACHE = (path, sig, stored, readable)
     # A table written as a plain value (contexts = 3) falls back to its default instead of
     # breaking every command, the session-start hook among them.
-    return {
-        k: (
-            {**v, **(t if isinstance(t := stored.get(k, {}), dict) else {})}
-            if isinstance(v, dict)
-            else stored.get(k, v)
-        )
-        for k, v in DEFAULTS.items()
-    }, readable
+    return _merged(stored), readable
 
 
 def update(key: str, value) -> None:
@@ -119,6 +150,8 @@ def save(cfg: dict) -> None:
             f.write(text)
         os.chmod(tmp, mode)
         os.replace(tmp, paths.CONFIG)
+        global _CACHE
+        _CACHE = None
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(tmp)

@@ -145,8 +145,6 @@ def purge(con: sqlite3.Connection, ids: list[str], remember: bool = True, scrub:
         ("chats", "messages", "vectors", "archive_copies", "candidates", "explorations", "cached_answers"), 0
     )
     texts = {sid: _text(con, sid, have) for sid in ids}
-    counts["cached_answers"] = _purge_cache(con, ids, texts, have)
-    deleted = counts["cached_answers"]
 
     def delete(table: str, column: str, sid: str) -> int:
         if table not in have:
@@ -154,21 +152,36 @@ def purge(con: sqlite3.Connection, ids: list[str], remember: bool = True, scrub:
         return con.execute(f"delete from {table} where {column} = ?", (sid,)).rowcount
 
     named = {"messages": "messages", "vectors": "vectors", "candidates": "candidates", "explorations": "explorations"}
-    for sid in ids:
-        counts["chats"] += (n := delete("sessions", "id", sid))
-        deleted += n + delete("sessions_fts", "id", sid)
-        counts["archive_copies"] += (n := delete("chat_archive", "id", sid))
-        deleted += n
-        for table in _keyed(con, have):
-            if table == "seen" and not remember:
-                continue  # an unchanged file stays read, so retention does not re-read it each run
-            n = delete(table, "session_id", sid)  # messages: a trigger updates messages_fts
+    if con.in_transaction:
+        con.commit()
+    con.execute("begin immediate")
+    try:
+        # Record forgotten_chats first inside the same atomic transaction: a crash or error
+        # can never leave a chat deleted without its forgotten_chats guard.
+        if remember and "forgotten_chats" in have:
+            now = time.time()
+            con.executemany(
+                "insert or replace into forgotten_chats(id, at) values (?, ?)",
+                [(sid, now) for sid in ids],
+            )
+        counts["cached_answers"] = _purge_cache(con, ids, texts, have)
+        deleted = counts["cached_answers"]
+        for sid in ids:
+            counts["chats"] += (n := delete("sessions", "id", sid))
+            deleted += n + delete("sessions_fts", "id", sid)
+            counts["archive_copies"] += (n := delete("chat_archive", "id", sid))
             deleted += n
-            if table in named:
-                counts[named[table]] += n
-        if remember:
-            con.execute("insert or replace into forgotten_chats(id, at) values (?, ?)", (sid, time.time()))
-    con.commit()
+            for table in _keyed(con, have):
+                if table == "seen" and not remember:
+                    continue  # an unchanged file stays read, so retention does not re-read it each run
+                n = delete(table, "session_id", sid)  # messages: a trigger updates messages_fts
+                deleted += n
+                if table in named:
+                    counts[named[table]] += n
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
     if counts["vectors"]:
         from . import vectorfile
 

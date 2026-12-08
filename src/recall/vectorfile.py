@@ -65,6 +65,8 @@ def best(con, model: str, vector, n: int) -> list[str] | None:
 
 
 def _best(con, model: str, vector, n: int) -> list[str] | None:
+    if n <= 0:
+        return []
     np = _numpy()
     h = current(con, model)
     if h is None:
@@ -78,12 +80,36 @@ def _best(con, model: str, vector, n: int) -> list[str] | None:
         rows = _map(np, _folder(con), h)
     except FileNotFoundError:  # rebuilt between reading the header and opening its file
         h = current(con, model)
+        if h is None:
+            return None
+        if not h["rows"] or q.shape != (h["dim"],):
+            return []
         rows = _map(np, _folder(con), h)
     scores = np.empty(len(rows), dtype=np.float32)
     for a in range(0, len(rows), CHUNK):
         scores[a : a + CHUNK] = rows["vec"][a : a + CHUNK].astype(np.float32) @ q
-    order = np.argsort(-scores)
+    # Partition top candidates in O(N) instead of sorting the whole vector file in O(N log N);
+    # fall back to full argsort only if stale rows exhaust the top partition.
     out: list[str] = []
+    if len(scores) > 4 * n:
+        k = min(len(scores) - 1, 2 * n)
+        top_idx = np.argpartition(-scores, k)[:k]
+        top_idx.sort()
+        top_idx = top_idx[np.argsort(-scores[top_idx], kind="stable")]
+        for a in range(0, len(top_idx), n):
+            if len(out) >= n:
+                break
+            idx = top_idx[a : a + n]
+            keys = [
+                (s.decode(), int(seq), hsh.decode())
+                for s, seq, hsh in zip(rows["sid"][idx], rows["seq"][idx], rows["hash"][idx], strict=True)
+            ]
+            live = _live(con, model, keys)
+            out += [k[0] for k in keys if k in live][: n - len(out)]
+        if len(out) >= n:
+            return out
+        out.clear()
+    order = np.argsort(-scores)
     for a in range(0, len(order), n):
         if len(out) >= n:
             break
