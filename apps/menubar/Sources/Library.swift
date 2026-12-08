@@ -87,6 +87,11 @@ func agentName(_ a: String) -> String {
     agentNames[a] ?? a.prefix(1).uppercased() + a.dropFirst()
 }
 
+/// The sidebar's name for an agent: "Cursor (Grok Build)" doesn't fit its default width, so there it is "Cursor".
+func agentShortName(_ a: String) -> String {
+    a == "cursor" ? "Cursor" : agentName(a)
+}
+
 // MARK: - Shared
 
 final class Library: ObservableObject {

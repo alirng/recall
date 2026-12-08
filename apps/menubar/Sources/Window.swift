@@ -500,7 +500,7 @@ struct Sidebar: View {
             }
             group("Agents") {
                 ForEach(facts.agents, id: \.name) { a in
-                    item(.agent(a.name), agentName(a.name), count(a.chats), mark: AnyView(DiamondMark(color: p.agent(a.name))))
+                    item(.agent(a.name), agentShortName(a.name), count(a.chats), mark: AnyView(DiamondMark(color: p.agent(a.name))))
                 }
             }
             group("Instance") {
