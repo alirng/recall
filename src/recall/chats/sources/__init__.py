@@ -6,8 +6,9 @@ are skipped on re-index) and a loader that parses the chat only when needed.
 
 import contextlib
 import json
+import os
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -27,6 +28,26 @@ class Item:
     key: str
     fingerprint: str
     load: Callable[[], Session | None]
+
+
+def file_items(paths: Iterable[str], loader: Callable[[str], Session | None]) -> Iterator[Item]:
+    """Yield Items keyed by path with an mtime:size fingerprint for file-per-chat sources."""
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        yield Item(path, f"{st.st_mtime_ns}:{st.st_size}", lambda p=path: loader(p))
+
+
+def read_json(path: str) -> dict:
+    """Read a JSON object file, returning {} on missing/unreadable/non-object files."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
 
 
 def open_ro(path: str, timeout: float = 2.0) -> sqlite3.Connection | None:

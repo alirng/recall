@@ -82,40 +82,6 @@ def exclusive(waiting: str | None = None):
         yield
 
 
-def index_paths(con, files: list[str], wait: float = 5.0) -> int:
-    """Index these chat files now: a session-end hook passes the transcript it just closed,
-    so the chat is in the archive before any cleanup can delete the file. Waits up to
-    `wait` seconds for an index run already under way. Returns how many were indexed."""
-    from .. import config, roots
-
-    wanted = {os.path.realpath(f) for f in files}
-    cfg = config.load()
-    found = [r for r in roots.discover() if roots.option(r, "index", cfg)]  # index = false: not read at all
-    os.makedirs(paths.HOME, exist_ok=True)
-    with open(os.path.join(paths.HOME, "index.lock"), "w") as lock:
-        deadline = time.time() + wait
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.time() > deadline:
-                    return 0
-                time.sleep(0.2)
-        keep = _keeper(con)
-        done = 0
-        for name, items in all_sources(cfg["sources"], found).items():
-            # A session-end hook closes a Claude Code, Codex or Cursor transcript: the other agents' sources
-            # (a dozen SQLite files and globalStorage folders to open) have none to match.
-            if name in OUT_OF_PROCESS or name in roots.OTHERS:
-                continue
-            for item in items():
-                if os.path.realpath(item.key) in wanted:
-                    done += _read(con, item, keep)
-        con.commit()
-        return done
-
-
 def _index(con, only, force, max_age, log) -> dict:
     from .. import config, forget, retention, roots
 

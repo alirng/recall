@@ -66,7 +66,7 @@ def _schema_ok() -> bool:
         ro.close()
     except sqlite3.Error:
         row = None
-    return bool(row) and row[0] == store.chat_schema_version()
+    return bool(row) and row[0] == store.CHAT_SCHEMA_VERSION
 
 
 def _con():

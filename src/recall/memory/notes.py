@@ -163,6 +163,43 @@ def new_id(title: str, salt: str = "") -> str:
     return f"{slug}-{hashlib.sha1((title + salt).encode()).hexdigest()[:4]}"
 
 
+def _safe_id(raw, fallback: str) -> str:
+    """A note id safe as a single filename stem inside NoteStore.root (never a path traversal or non-string)."""
+    text = "" if raw is None or isinstance(raw, (dict, list, bool)) else str(raw).strip()
+    if not text or text in (".", "..") or any(c in text for c in ("/", "\\", "\x00")) or any(ord(c) < 32 for c in text):
+        text = fallback
+    if not text or text in (".", "..") or any(c in text for c in ("/", "\\", "\x00")):
+        raise ValueError(f"unsafe note id: {raw!r}")
+    return text
+
+
+_DIGEST_CACHE: dict[str, tuple[int, int, int, int, bytes]] = {}
+_RACY_NS = 1_000_000_000  # always re-hash files modified within the last second (same-tick edit guard)
+
+
+def _walk_md(root: str, include_archived: bool):
+    """Yield (path, stem, stat_result) for note .md files under root using os.scandir."""
+    stack = [(root, "")]
+    while stack:
+        dirpath, rel = stack.pop()
+        try:
+            with os.scandir(dirpath) as it:
+                for entry in it:
+                    name = entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        sub = name if not rel else f"{rel}/{name}"
+                        if sub.startswith((".git", ".recall")) or (sub.startswith("archive") and not include_archived):
+                            continue
+                        stack.append((entry.path, sub))
+                    elif name.endswith(".md") and name not in ("MEMORY.md", "README.md"):
+                        try:
+                            yield entry.path, name[:-3], entry.stat()
+                        except OSError:
+                            continue
+        except OSError:
+            continue
+
+
 class NoteStore:
     def __init__(self, root: str = paths.MEMORY):
         self.root = root
@@ -180,14 +217,8 @@ class NoteStore:
 
     def files(self, include_archived: bool = False):
         """The paths of the note files load() reads."""
-        for dirpath, dirnames, filenames in os.walk(self.root):
-            rel = os.path.relpath(dirpath, self.root)
-            if rel.startswith((".git", ".recall")) or (rel.startswith("archive") and not include_archived):
-                dirnames[:] = []
-                continue
-            for name in filenames:
-                if name.endswith(".md") and name not in ("MEMORY.md", "README.md"):
-                    yield os.path.join(dirpath, name)
+        for path, _, _ in _walk_md(self.root, include_archived):
+            yield path
 
     def load(self, include_archived: bool = False) -> dict[str, Note]:
         """Every note that can be read. A file that cannot is skipped and logged, so one bad note
@@ -219,20 +250,32 @@ class NoteStore:
         return out
 
     def digest(self) -> str:
-        """A hash of every note file's path and bytes (about 10 ms for 700 notes, where load() takes
-        200). It changes when a note is added, moved, removed or edited, by recall or by hand. It
-        hashes bytes rather than timestamps, so an edit is never missed for landing in the same
-        tick as the last one."""
+        """A hash of every note file's path and bytes. It changes when a note is added, moved,
+        removed or edited, by recall or by hand. Unchanged files older than one second reuse their
+        stat-keyed SHA1; recently touched files are always re-read so same-tick edits are never missed."""
         h = hashlib.sha1()
-        for path in sorted(self.files()):
+        now_ns = time.time_ns()
+        if len(_DIGEST_CACHE) > 10_000:
+            _DIGEST_CACHE.clear()
+        for path, _, st in sorted(_walk_md(self.root, False), key=lambda x: x[0]):
             try:
-                with open(path, "rb") as f:
-                    h.update(path.encode() + b"\0" + hashlib.sha1(f.read()).digest())
+                sig = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+                cached = _DIGEST_CACHE.get(path)
+                if cached is not None and cached[:4] == sig and now_ns - st.st_mtime_ns >= _RACY_NS:
+                    d = cached[4]
+                else:
+                    with open(path, "rb") as f:
+                        d = hashlib.sha1(f.read()).digest()
+                    if now_ns - st.st_mtime_ns >= _RACY_NS:
+                        _DIGEST_CACHE[path] = (*sig, d)
+                h.update(path.encode() + b"\0" + d)
             except OSError:  # gone since the walk
+                _DIGEST_CACHE.pop(path, None)
                 continue
         return h.hexdigest()
 
     def write(self, note: Note) -> None:
+        note.id = _safe_id(note.id, "")
         for r in note.rules:  # the body is rendered from the rules, so a credential is cut from them too
             r.text, r.evidence, r.reason = redact(r.text), redact(r.evidence), redact(r.reason)
         sync(note)
@@ -240,6 +283,10 @@ class NoteStore:
         directory = self._dir_for(note)
         os.makedirs(directory, exist_ok=True)
         path = os.path.join(directory, f"{note.id}.md")
+        real_root = os.path.realpath(self.root)
+        real_path = os.path.realpath(path)
+        if os.path.commonpath([real_root, real_path]) != real_root:
+            raise ValueError(f"note path escapes memory root: {path!r}")
         moved_from = note.path if note.path and os.path.abspath(note.path) != os.path.abspath(path) else None
         meta = {k: v for k, v in asdict(note).items() if k not in _NOT_FRONTMATTER and v not in (None, [], "")}
         if note.rules:
@@ -255,14 +302,16 @@ class NoteStore:
             + (f"\n\n{note.footer}" if note.footer else "")
             + "\n"
         )
-        tmp = path + ".tmp"
+        tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, path)
+        _DIGEST_CACHE.pop(path, None)
         if moved_from and os.path.exists(
             moved_from
         ):  # archived, or its project folder changed: only once the new file is there
             os.remove(moved_from)
+            _DIGEST_CACHE.pop(moved_from, None)
         note.path, note.stamp = path, _stamp(text)
 
     def reread(self, note: Note) -> Note | None:
@@ -545,13 +594,14 @@ def parse_note(text: str, path: str) -> Note | None:
     if not isinstance(meta, dict):  # a plain line or a list between two rules of dashes
         return None
     fields = {k: v for k, v in meta.items() if k in Note.__dataclass_fields__ and k not in _NOT_FRONTMATTER}
-    fields.setdefault("id", os.path.basename(path)[:-3])
+    stem = os.path.basename(path)[:-3]
+    fields["id"] = _safe_id(fields.get("id"), stem)
     fields.setdefault("type", "fact")
     fields.setdefault("scope", "project")
-    fields["title"] = clean_title(fields.get("title")) or str(fields["id"])  # blank or a number in YAML
+    fields["title"] = clean_title(fields.get("title")) or fields["id"]  # blank or a number in YAML
     for k in ("created", "updated", "last_seen"):
         if k in fields:
-            fields[k] = str(fields[k])  # YAML reads bare dates as date objects
+            fields[k] = "" if fields[k] is None else str(fields[k])  # YAML reads bare dates as date objects
     body, mark, footer = m.group(2).partition(RELATED_MARK)
     related = [i.strip() for i in re.findall(r"\[\[([^\]|#]+)", footer)]
     note = Note(

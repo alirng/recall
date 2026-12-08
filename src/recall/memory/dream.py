@@ -204,9 +204,10 @@ def pending_chats(con) -> list:
     names = roots.mined()
     marks = ",".join("?" * len(names))
     room = f" and (s.root is null or s.root in ({marks}))"
+    live = store.not_forgotten(con, "s.id")
     rows = con.execute(
         f"""select s.* from sessions s left join extractions e on e.session_id = s.id
-           where s.origin = 'interactive' and s.n_messages >= ?{room}
+           where s.origin = 'interactive' and s.n_messages >= ?{room}{live}
              and (e.session_id is null or e.prompt_version != ? or e.at < s.updated_at or e.status = 'failed')
            order by s.updated_at desc""",
         (MIN_MESSAGES, *names, extract.PROMPT_VERSION),
@@ -215,6 +216,7 @@ def pending_chats(con) -> list:
     for r in con.execute(
         "select fingerprint, id from sessions where fingerprint is not null and origin = 'interactive' "
         + room.replace("s.root", "root")
+        + store.not_forgotten(con, "id")
         + " order by n_messages desc, updated_at asc",
         names,
     ):

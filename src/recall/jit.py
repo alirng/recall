@@ -576,7 +576,7 @@ def _meaning(con, c: Item, vector, until: float | None) -> dict:
         ).fetchall()
     except Exception:
         rows = []
-    sims = [(seq, cosine(vector, blob)) for seq, blob in rows]
+    sims = _batch_cosine(vector, rows)
     return {
         "cos_first": next((x for seq, x in sims if seq == 0), 0.0),
         "cos_best": max((x for _, x in sims), default=0.0),
@@ -1393,9 +1393,37 @@ def _ts(value: str | None, default: float) -> float:
         return default
 
 
+def _batch_cosine(vector, rows) -> list[tuple[int, float]]:
+    """Dot product of vector with a batch of (seq, float16 blob) rows, vectorized when numpy is installed."""
+    if not rows:
+        return []
+    from . import embeddings
+
+    np = embeddings._numpy()
+    dim = len(vector)
+    if np is not None:
+        valid = [(seq, blob) for seq, blob in rows if len(blob) == 2 * dim]
+        if valid:
+            mat = np.frombuffer(b"".join(b for _, b in valid), dtype=np.float16).reshape(len(valid), dim)
+            scores = mat.astype(np.float32) @ np.asarray(vector, dtype=np.float32)
+            by_seq = dict(zip((seq for seq, _ in valid), scores.tolist(), strict=True))
+            if len(valid) == len(rows):
+                return [(seq, by_seq[seq]) for seq, _ in valid]
+            return [(seq, by_seq[seq] if seq in by_seq else cosine(vector, blob)) for seq, blob in rows]
+    return [(seq, cosine(vector, blob)) for seq, blob in rows]
+
+
 def cosine(vector, blob: bytes) -> float:
     """Dot product of a unit vector with a stored float16 unit vector, without numpy."""
+    import math
     import struct
 
-    other = struct.unpack(f"{len(blob) // 2}e", blob)
+    n = len(blob) // 2
+    other = struct.unpack(f"{n}e", blob)
+    sumprod = getattr(math, "sumprod", None)  # Python 3.12+; recall supports 3.11+
+    if sumprod is not None:
+        if n == len(vector):
+            return sumprod(vector, other)
+        m = min(n, len(vector))
+        return sumprod(vector[:m], other[:m])
     return sum(a * b for a, b in zip(vector, other, strict=False))

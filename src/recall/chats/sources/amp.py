@@ -21,7 +21,7 @@ from urllib.parse import unquote, urlparse
 from ... import roots
 from ..errors import Calls, position, signature
 from ..transcript import Message, Session, clean_assistant_text, clean_user_text
-from . import Item, append, iso_ts
+from . import append, file_items, iso_ts
 
 CHAT_SCHEMA = "2026-11-03 new source: Amp"
 
@@ -41,12 +41,7 @@ def detect() -> int | None:
 
 
 def items():
-    for path in _files():
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        yield Item(path, f"{st.st_mtime_ns}:{st.st_size}", lambda p=path: load(p))
+    return file_items(_files(), load)
 
 
 def _folder(uri) -> str | None:

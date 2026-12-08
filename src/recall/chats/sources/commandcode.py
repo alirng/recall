@@ -19,7 +19,7 @@ import re
 from ... import roots
 from ..errors import Calls, position, signature
 from ..transcript import Message, Session, clean_assistant_text, clean_user_text
-from . import Item, append, iso_ts, read_jsonl, text_blocks
+from . import append, file_items, iso_ts, read_jsonl, text_blocks
 
 CHAT_SCHEMA = "2026-11-03 new source: Command Code"
 
@@ -41,12 +41,7 @@ def detect() -> int | None:
 
 
 def items():
-    for path in _files():
-        try:
-            st = os.stat(path)
-        except OSError:
-            continue
-        yield Item(path, f"{st.st_mtime_ns}:{st.st_size}", lambda p=path: load(p))
+    return file_items(_files(), load)
 
 
 def load(path: str) -> Session | None:

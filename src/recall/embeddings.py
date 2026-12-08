@@ -381,7 +381,7 @@ def note_ranking(con, texts: dict[str, str], query: str) -> list[str]:
         con.commit()
     except Exception as e:
         print(f"recall: could not embed notes: {e}", file=sys.stderr)
-    ids = [i for i in texts if i in have]
+    ids = [i for i in texts if i in have and len(have[i][1]) == 2 * len(vector)]
     if not ids:
         return []
     matrix = np.frombuffer(b"".join(have[i][1] for i in ids), dtype=np.float16).reshape(len(ids), -1)
@@ -402,8 +402,13 @@ def _numpy():
 
 
 def _unit(v) -> list[float]:
-    norm = sum(x * x for x in v) ** 0.5 or 1.0
-    return [x / norm for x in v]
+    import math
+
+    clean = [float(x) if math.isfinite(x) else 0.0 for x in v]
+    norm = math.fsum(x * x for x in clean) ** 0.5
+    if not norm or not math.isfinite(norm):
+        return [0.0] * len(clean)
+    return [x / norm for x in clean]
 
 
 def _hash(text: str) -> str:
