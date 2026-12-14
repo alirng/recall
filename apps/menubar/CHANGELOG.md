@@ -3,13 +3,21 @@
 Recall is the Mac app. It has its own version and runs on recall, the engine, which keeps
 [its own changelog](https://github.com/alirng/recall/blob/main/CHANGELOG.md).
 
-## [0.1.2] - Unreleased
+## [0.1.2] - 2026-12-14
+
+Powered by recall 0.6.5.
 
 ### Changed
 
 - **Cursor shows as Cursor (Grok Build)**, the name recall 0.6.4 gives it, now that its vendor calls the
   app Grok Build. The window's sidebar keeps the shorter Cursor, which fits its width. Chats from the
   `grok` CLI show as Grok Build.
+
+### In recall 0.6.4, for this app
+
+- **Cursor's chats since it became Grok Build.** From Cursor 3.32 the app keeps its chats in a store of
+  its own, `~/.grok/agent-host-daemon`. recall 0.6.4 reads it, so the window lists and searches chats
+  made or carried on since then. recall 0.6.3 and older miss them.
 
 ## [0.1.1] - 2026-11-17
 
