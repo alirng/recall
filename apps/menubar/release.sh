@@ -65,6 +65,51 @@ release | dry | test) ;;
 *) sed -n 2,9p "$0"; exit 1 ;;
 esac
 
+# --- the live update feed, read before building ---------------------------------------------------
+# The new feed is this version's entry above every entry already published, so it needs the live feed. A feed
+# that can't be read stops the release here, before the build and notarizing: writing a feed without it would
+# drop every older version (Recall 0.1.1's release script did that silently, when the site refused Python's
+# default user agent). A 404 means there is no feed yet. Test and dry builds, never published, only warn.
+feed_url=https://rererecall.com/desktop/appcast.xml
+live_feed="$(mktemp)"
+stage=""
+trap 'rm -rf "$live_feed" ${stage:+"$stage"}' EXIT
+feed_problem() {  # why, then (optional) what it means for the release
+  if [ "$mode" != release ]; then echo "warning: $1 This $mode build's feed lists $version only."; : > "$live_feed"
+  else echo "$1 ${2:-The new feed must keep every published version, so nothing was built.}"; exit 1; fi
+}
+code="$(curl -sS -L --max-time 20 -A "Recall-release/$version" -o "$live_feed" -w '%{http_code}' "$feed_url" 2>/dev/null)" || code="${code:-000}"
+case "$code" in
+200) ;;
+404) : > "$live_feed"; echo "No update feed at $feed_url yet: the new feed starts with $version." ;;
+000) feed_problem "Couldn't reach $feed_url." ;;
+*) feed_problem "$feed_url answered HTTP $code." ;;
+esac
+# A feed that doesn't parse, or already has this build number or a higher one (build.sh not bumped), stops it too.
+why="$(BUILD="$build_number" python3 -I - "$live_feed" <<'PY'
+import os, re, sys, xml.etree.ElementTree as ET
+def stop(why):  # on stdout, for the shell to say
+    print(why)
+    sys.exit(1)
+live = open(sys.argv[1], encoding="utf-8").read()
+if not live.strip():
+    sys.exit(0)
+try:
+    items = ET.fromstring(live).findall("channel/item")
+except ET.ParseError as e:
+    stop(f"The live feed isn't XML ({e}).")
+raw = re.findall(r"<item>.*?</item>", live, re.S)
+if not items or len(raw) != len(items) or live.count("<item>") != len(items):
+    stop(f"The live feed has {len(items)} items as XML but {len(raw)} as text.")
+builds = [i.findtext("{http://www.andymatuschak.org/xml-namespaces/sparkle}version") or "" for i in items]
+if not all(b.isdigit() for b in builds):
+    stop(f"An item in the live feed has no build number: {builds}.")
+if max(map(int, builds)) >= int(os.environ["BUILD"]):
+    stop(f"The live feed already has build {max(map(int, builds))}; bump build_number in build.sh above it.")
+PY
+)" || case "$why" in *build_number*) feed_problem "$why" "Nothing was built." ;; *) feed_problem "$why" ;; esac
+[ ! -s "$live_feed" ] || echo "Live feed read: $(grep -c '<item>' "$live_feed") published versions to keep."
+
 # --- build -------------------------------------------------------------------------------------
 if [ "$mode" = release ]; then
   # A release must be exactly a commit on main, and the tag must land on that commit: other chats merge to main meanwhile.
@@ -119,8 +164,7 @@ fi
 
 # --- .dmg ----------------------------------------------------------------------------------------
 # dmgbuild writes the window's layout itself, so nothing has to script Finder.
-stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
+stage="$(mktemp -d)"  # removed on exit with the live feed
 "$app/Contents/MacOS/Recall" --render-dmg "$stage/background.png" 1
 "$app/Contents/MacOS/Recall" --render-dmg "$stage/background@2x.png" 2
 tiffutil -cathidpicheck "$stage/background.png" "$stage/background@2x.png" -out "$stage/background.tiff" 2>/dev/null
@@ -150,18 +194,15 @@ item="    <item>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <enclosure url=\"$url\" $edsig type=\"application/octet-stream\"/>
     </item>"
-ITEM="$item" python3 -I - "$out/appcast.xml" <<'PY'
-import os, sys, urllib.request
+# The feed keeps every version, newest first: this one, then the live feed's items as they were published.
+ITEM="$item" python3 -I - "$out/appcast.xml" "$live_feed" <<'PY'
+import os, re, sys, xml.etree.ElementTree as ET
 head = '<?xml version="1.0" encoding="utf-8"?>\n<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">\n  <channel>\n    <title>Recall</title>\n'
 tail = "  </channel>\n</rss>\n"
-older = ""
-try:  # the feed keeps every version, newest first
-    live = urllib.request.urlopen("https://rererecall.com/desktop/appcast.xml", timeout=15).read().decode()
-    if "<item>" in live:
-        older = "    <item>" + live.split("<item>", 1)[1].rsplit("</channel>", 1)[0].rstrip() + "\n"
-except Exception:
-    pass
-open(sys.argv[1], "w", encoding="utf-8").write(head + os.environ["ITEM"] + "\n" + older + tail)
+older = re.findall(r"<item>.*?</item>", open(sys.argv[2], encoding="utf-8").read(), re.S)
+feed = head + os.environ["ITEM"] + "\n" + "".join(f"    {i}\n" for i in older) + tail
+assert len(ET.fromstring(feed).findall("channel/item")) == 1 + len(older), "the new feed lost an item"
+open(sys.argv[1], "w", encoding="utf-8").write(feed)
 PY
 
 bytes="$(stat -f%z "$dmg")"
